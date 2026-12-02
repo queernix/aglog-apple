@@ -260,20 +260,12 @@ struct GraphView: View {
     }
 
     private func banner(icon: String, text: String, actionTitle: String, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(.secondary)
-            Text(text)
-                .lineLimit(2)
-                .accessibilityLabel(text)
-            Spacer(minLength: 8)
-            Button(actionTitle, action: action)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-        }
-        .padding(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
-        .frame(maxWidth: 640)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        // 2026-12-02 user report ("that error banner was copyable"): the
+        // graph banners are the SAME construction as `StateBanner` — one
+        // shared component now, so the copy affordance (selectable text +
+        // Copy context-menu action; payload = the full verbatim message,
+        // upstream serve-daemon text included) lives in ONE place.
+        StateBanner(icon: icon, text: text, actionTitle: actionTitle, action: action)
     }
 
     // MARK: - Canvas (FR-4 rendering + M2.5a super-nodes + M2.7 group binding)

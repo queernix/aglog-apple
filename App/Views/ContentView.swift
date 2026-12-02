@@ -232,6 +232,69 @@ struct ContentView: View {
                     }
                 )
         }
+        // ONE ANIMATED TRANSACTION FOR THE WHOLE TOGGLE (2026-12-02 user
+        // report: "the inspector slide in/out animation is not smooth
+        // anymore… the pop out button appears first… then the inspector
+        // slides out, pushing the main toolbar left… on hide the button
+        // disappears immediately and the toolbar expands to fill before
+        // the panel finishes sliding closed").
+        //
+        // CONSTRUCTION VERIFIED FIRST (the deepened user critique: "not
+        // just transactions, but native layout mechanics… the split view's
+        // layout engine derives the section, the geometry, the reflow, and
+        // the ANIMATION from that relationship"). The shape IS the
+        // platform's intended one: the inspector sits at the split view's
+        // ROOT (WWDC23-10161's outside-navigation construction; current
+        // 2026 guidance: "apply the modifier to the root of the split
+        // view"), and the pop-out action — REAL content of the inspector
+        // surface — is declared in the inspector's own builder, which is
+        // what materializes the inspector's toolbar SECTION. The one
+        // developer seam — the CONDITIONAL on the item — is REQUIRED by
+        // the platform's own closed-state behavior, measured in this repo:
+        // pre-d91cd95 the item was declared UNCONDITIONALLY (Apple's own
+        // WWDC23-10161 sample shape) and it RENDERED IN THE CLOSED-STATE
+        // MAIN TOOLBAR (macOS 26 keeps dismissed inspector-builder toolbar
+        // content mounted in the main toolbar; the sibling construction
+        // is documented the same way: "the toolbar button appears in the
+        // inspector when visible, while it seems as part of the main
+        // toolbar when the inspector is hidden"). The 2026-12-02 user catch
+        // (d91cd95) convicted that closed-state item, and NO platform API
+        // suppresses builder content while dismissed (no `.inspector`
+        // ToolbarPlacement case; toolbarVisibility(_:for:) has no
+        // inspector section placement) — so the conditional is the minimal
+        // honest expression of "this action exists only while its surface
+        // is on screen", and the section claim stays STATE-shaped: the
+        // panel and its section derive from the SAME Bool, so no state
+        // exists where the panel shows unclaimed.
+        //
+        // Docs findings (the native transaction model): the inspector is
+        // a structural presentation whose slide, the toolbar SECTION the
+        // builder content materializes (WWDC23-10161), and the main items'
+        // reflow are all downstream of ONE state value —
+        // `inspectorPresented` — but the platform does NOT animate the
+        // dependent toolbar changes on its own: measured by the user's
+        // own report on the pre-fix build (button pops first, toolbar
+        // expands before the panel finishes closing), the conditional
+        // structural flip lands with no transaction while the panel slides
+        // internally — the staged jank. The native coordination mechanism
+        // IS the transaction (WWDC23-10156 "Explore SwiftUI animation":
+        // wrap the state change and every visually-changing branch rides
+        // the same animation; WWDC25-256: macOS 26 toolbar items morph
+        // within transitions and SwiftUI synchronizes content-window
+        // animations). So ONE value-scoped implicit animation at the
+        // presentation host: `.animation(_:value:)` creates the same
+        // transaction for EVERY mutation path — toolbar button, ⌥⌘I menu
+        // command, escalation, panel handoff, and the binding's own set
+        // (divider collapse / state restoration), which withAnimation at
+        // call sites would miss. `.smooth` is the documented system spring
+        // preset. No manual animation code, no custom transitions, no
+        // split fades that remove structure early: the native toolbar
+        // owns the item's insertion/removal transition within the
+        // transaction, the panel owns its slide, and the reflow tracks
+        // both because they interpolate the same transaction. The END
+        // states are what the XCUI gates assert; this only changes how
+        // the system gets there.
+        .animation(.smooth, value: graphModel.inspectorPresented)
         .task {
             // Tier 3 (M2.6): every surface (menu bar, context menu, popover)
             // escalates through `graphModel.showInspectorPanel()`, which

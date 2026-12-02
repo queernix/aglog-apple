@@ -10,6 +10,36 @@ import SwiftUI
 ///   on its own — each gets an explicit fill frame).
 /// - Banners stack top-aligned with defined spacing; nothing z-fights.
 
+/// The copyable-message text (2026-12-02 user report: "it would also be
+/// great if that error banner was copyable" — the live incident surfaced
+/// the serve daemon's upstream dial error in the FR-17 banner and the user
+/// could not paste it into a bug report). The standard macOS pattern,
+/// standard components only: selectable text (`.textSelection(.enabled)`)
+/// plus a Copy context-menu action writing the FULL message via
+/// `PasteboardWriter` (the same helper FR-20/21 copy affordances use).
+/// The payload is always the VERBATIM message — never the truncated
+/// two-line rendering (the `.lineLimit` is applied by the banner, and the
+/// Copy action still carries the whole string).
+struct CopyableMessageText: View {
+    let text: String
+
+    /// What a Copy lands on the pasteboard — the full verbatim message.
+    var copyPayload: String { text }
+
+    var body: some View {
+        Text(text)
+            .textSelection(.enabled)
+            .contextMenu {
+                Button {
+                    PasteboardWriter.copy(copyPayload)
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                }
+            }
+            .help("The full message is copyable — select the text, or right-click and choose Copy")
+    }
+}
+
 /// The standard banner (same construction as the graph's): icon + verbatim
 /// message + a single prominent action, in a `regularMaterial` rounded rect.
 struct StateBanner: View {
@@ -18,11 +48,16 @@ struct StateBanner: View {
     let actionTitle: String
     let action: () -> Void
 
+    /// What the banner's Copy affordance lands on the pasteboard: the FULL
+    /// verbatim message (including upstream serve-daemon error text), even
+    /// where the visible rendering truncates at two lines.
+    var copyPayload: String { text }
+
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .foregroundStyle(.secondary)
-            Text(text)
+            CopyableMessageText(text: text)
                 .lineLimit(2)
                 .accessibilityLabel(text)
             Spacer(minLength: 8)
@@ -44,11 +79,15 @@ struct LibraryErrorState: View {
     let message: String
     let retry: () -> Void
 
+    /// What the error state's Copy affordance lands on the pasteboard: the
+    /// full verbatim message (Bug-report paste ready).
+    var copyPayload: String { message }
+
     var body: some View {
         ContentUnavailableView {
             Label(title, systemImage: "exclamationmark.triangle")
         } description: {
-            Text(message)
+            CopyableMessageText(text: message)
         } actions: {
             Button("Retry") { retry() }
                 .buttonStyle(.borderedProminent)

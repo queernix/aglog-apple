@@ -535,6 +535,11 @@ final class AglogUITests: XCTestCase {
 
         // CLOSE: the detail region (and its toolbar section) grows by the
         // panel width — the trailing items slide RIGHT by ~270.
+        // 2026-12-02 animation-coherence fix: the whole toggle is now ONE
+        // animated transaction, so frame events STREAM while the smooth
+        // spring runs — assert the END state by waiting for the trace to
+        // SETTLE (no new lines for 0.5s), not a fixed sleep that can cut
+        // a mid-animation frame as the "final" position.
         let beforeClose = currentTraceSequence()
         toggle.click()
         XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
@@ -542,7 +547,7 @@ final class AglogUITests: XCTestCase {
             popout.waitForNonExistence(timeout: 10),
             "the pop-out item must vanish from the closed-state main toolbar"
         )
-        Thread.sleep(forTimeInterval: 0.6) // let the frame events land
+        try waitForTraceSettle()
         try assertToolbarSlide(since: beforeClose, direction: .right)
 
         // REOPEN: the panel returns — the items slide LEFT by ~270.
@@ -553,7 +558,7 @@ final class AglogUITests: XCTestCase {
             popout.waitForExistence(timeout: 10),
             "the pop-out item must return with the reopened inspector"
         )
-        Thread.sleep(forTimeInterval: 0.6)
+        try waitForTraceSettle()
         try assertToolbarSlide(since: beforeOpen, direction: .left)
 
         // The content regression stays pinned: the canvas narrows with the
@@ -633,6 +638,30 @@ final class AglogUITests: XCTestCase {
             guard let seq = Int(digits), seq > sequence else { return nil }
             return String(line)
         }
+    }
+
+    /// 2026-12-02 animation-coherence fix: the inspector toggle is now ONE
+    /// animated transaction, so frame events stream continuously while the
+    /// smooth spring runs. Gates must read the END state — this helper
+    /// waits until the trace stops advancing (no new sequence numbers for
+    /// 0.5s, bounded at 8s total) so the LAST frame event is the settled
+    /// position, never a mid-animation sample.
+    private func waitForTraceSettle(quiet: TimeInterval = 0.5, timeout: TimeInterval = 8) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        var lastSequence = currentTraceSequence()
+        var lastAdvance = Date()
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+            let sequence = currentTraceSequence()
+            if sequence > lastSequence {
+                lastSequence = sequence
+                lastAdvance = Date()
+            } else if Date().timeIntervalSince(lastAdvance) >= quiet {
+                return // trace is quiet — the animation has settled
+            }
+        }
+        // Bounded: proceed with whatever landed rather than fail the gate on
+        // an unrelated chatty trace; the frame-delta asserts judge quality.
     }
 
     /// `key=value` (single-token values only) from a trace line.
