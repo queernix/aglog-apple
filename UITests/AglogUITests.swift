@@ -366,6 +366,91 @@ final class AglogUITests: XCTestCase {
         XCTAssertFalse(docked.exists, "opening the panel hides the docked column")
     }
 
+    // MARK: - M3: Timeline + Knowledge (FR-8/FR-11 surfaces)
+
+    /// M3 render gates: the sidebar's Timeline destination switches to the
+    /// real view, selecting a project populates the session-sectioned table,
+    /// and the Knowledge destination lists the project's entries. These are
+    /// existence/identifier gates — visual layout (callout styling, chart
+    /// shape, banner stacking) stays on the manual-verification list.
+    func testM3TimelineSectionsAndKnowledgeEntriesRender() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+
+        // Sidebar → Timeline (the real M3 view, not a placeholder).
+        let timelineRow = app.descendants(matching: .any)["sidebar.destination.timeline"]
+        XCTAssertTrue(timelineRow.waitForExistence(timeout: 10), "the Timeline sidebar row must exist")
+        timelineRow.click()
+        let timelineView = app.descendants(matching: .any)["timeline.view"]
+        XCTAssertTrue(timelineView.waitForExistence(timeout: 10), "the timeline view must mount")
+
+        // FR-1: select the first project — the timeline re-queries for it.
+        let firstProject = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'sidebar.project.'"))
+            .firstMatch
+        XCTAssertTrue(firstProject.waitForExistence(timeout: 15), "the projects list must populate")
+        firstProject.click()
+
+        // FR-8: the session-sectioned table renders (production DB has
+        // activity; the designed empty states carry the other branches).
+        let table = app.descendants(matching: .any)["timeline.table"]
+        XCTAssertTrue(table.waitForExistence(timeout: 15), "the timeline table must render for a project with activity")
+
+        // Sidebar → Knowledge (the real M3 view).
+        let knowledgeRow = app.descendants(matching: .any)["sidebar.destination.knowledge"]
+        XCTAssertTrue(knowledgeRow.waitForExistence(timeout: 10), "the Knowledge sidebar row must exist")
+        knowledgeRow.click()
+        let knowledgeView = app.descendants(matching: .any)["knowledge.view"]
+        XCTAssertTrue(knowledgeView.waitForExistence(timeout: 10), "the knowledge view must mount")
+
+        // FR-11: entries render for a project that has them (the designed
+        // empty states carry the no-lessons branch).
+        let knowledgeList = app.descendants(matching: .any)["knowledge.list"]
+        XCTAssertTrue(knowledgeList.waitForExistence(timeout: 15), "the knowledge list must render")
+    }
+
+    /// FR-10 menu gating: File > Export Workstream… exists, owns ⌘E, and
+    /// DISABLES honestly with no project selected (visible-but-greyed, never
+    /// vanishing), enabling once a project is active.
+    ///
+    /// NSSavePanel automation is deliberately NOT attempted here: the panel
+    /// runs its own modal session (system service process) and XCUI drives it
+    /// unreliably — the byte-verbatim export flow is covered by the unit
+    /// suite (mock service → injected panel → file) and the live suite
+    /// (throwaway DB + real serve → byte-compare), and the panel itself is
+    /// the manual-verification item.
+    func testM3ExportWorkstreamMenuItemGatesHonestly() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+
+        // No project selected yet → the menu item is visible but disabled.
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        XCTAssertTrue(fileMenu.waitForExistence(timeout: 10), "File menu must exist")
+        fileMenu.click()
+        let exportItem = fileMenu.menuItems
+            .matching(NSPredicate(format: "label CONTAINS 'Export Workstream'"))
+            .firstMatch
+        XCTAssertTrue(exportItem.waitForExistence(timeout: 5), "Export Workstream… must exist in the File menu")
+        XCTAssertFalse(exportItem.isEnabled, "with no project selected the export must disable honestly")
+        // Close the menu without activating anything.
+        app.windows.firstMatch.click()
+
+        // Select a project → the same item enables.
+        let firstProject = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'sidebar.project.'"))
+            .firstMatch
+        XCTAssertTrue(firstProject.waitForExistence(timeout: 15))
+        firstProject.click()
+
+        fileMenu.click()
+        XCTAssertTrue(exportItem.waitForExistence(timeout: 5))
+        XCTAssertTrue(exportItem.isEnabled, "with a project selected the export must enable")
+    }
+
     // MARK: - Trace plumbing
 
     private var traceURL: URL {

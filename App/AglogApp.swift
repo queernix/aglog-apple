@@ -15,6 +15,11 @@ struct AglogApp: App {
     /// and the Tier-3 pop-out panel — two windows, ONE selection, ONE
     /// drill-down stack — share the same instance.
     @State private var inspectorModel: InspectorModel
+    /// The M3 library model (projects + timeline + knowledge + export): ONE
+    /// instance shared by the sidebar, both Library views, the timeline
+    /// toolbar, and the File-menu ⌘E command — every surface drives the
+    /// same paths.
+    @State private var libraryModel: LibraryModel
 
     init() {
         let config = AppConfig()
@@ -26,6 +31,12 @@ struct AglogApp: App {
             persistSemanticK: { config.semanticK = $0 }
         ))
         _inspectorModel = State(initialValue: InspectorModel(service: { model.service }))
+        let library = LibraryModel(service: { model.service }, defaultDays: config.defaultDays)
+        #if canImport(AppKit)
+        // FR-10: the production save panel (spec §6.2 MarkdownExport).
+        library.savePanelPresenter = WorkstreamSavePanel.present
+        #endif
+        _libraryModel = State(initialValue: library)
         // M2.8 evidence pass: the FIRST line of every log session identifies
         // the binary that produced it — no stale-bundle ambiguity ever again.
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
@@ -38,9 +49,10 @@ struct AglogApp: App {
                 .environment(appModel)
                 .environment(graphModel)
                 .environment(inspectorModel)
+                .environment(libraryModel)
         }
         .commands {
-            AglogCommands(model: graphModel)
+            AglogCommands(model: graphModel, library: libraryModel)
         }
         // M2.6 Tier 3 — the pop-out inspector panel (plan Task 21 Step 2c):
         // a utility-style window studying the SAME selection as the docked
@@ -99,6 +111,9 @@ private struct InspectorPanelView: View {
 /// and context menus drive.
 private struct AglogCommands: Commands {
     let model: GraphModel
+    /// M3: the library model — the File menu's ⌘E export drives the SAME
+    /// path as the timeline toolbar button (one source of truth).
+    let library: LibraryModel
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
@@ -107,6 +122,19 @@ private struct AglogCommands: Commands {
                 NSApp.orderFrontStandardAboutPanel(nil)
                 #endif
             }
+        }
+        // FR-10 (M3): the workstream export lives in the FILE menu per macOS
+        // convention; the menu OWNS the ⌘E shortcut (the toolbar button keeps
+        // its visible label/help only — never register a shortcut twice,
+        // spec §6.2). It disables honestly with no project selected (the
+        // export covers one project; All Projects has no single workstream).
+        CommandGroup(after: .saveItem) {
+            Button("Export Workstream…") {
+                Task { await library.exportWorkstream() }
+            }
+            .keyboardShortcut("e", modifiers: .command)
+            .disabled(!library.hasSelectedProject)
+            .accessibilityIdentifier("menu.exportWorkstream")
         }
         // The View menu's graph section, after the standard toolbar items.
         CommandGroup(after: .toolbar) {

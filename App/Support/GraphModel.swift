@@ -86,6 +86,9 @@ final class GraphModel {
     private(set) var phase: Phase = .loading
     /// The last full `/graph` payload (FR-5: view state survives filter errors).
     private(set) var payload: GraphPayload?
+    /// The active project filter (FR-1: selecting a sidebar project re-queries
+    /// the graph with the API `project` parameter; `nil` = All Projects).
+    private(set) var projectID: String?
 
     private(set) var layoutPositions: [String: CGPoint] = [:]
     private(set) var layoutConverged = false
@@ -704,6 +707,14 @@ final class GraphModel {
         await fetch()
     }
 
+    /// FR-1: selecting a sidebar project re-queries the graph restricted to
+    /// that project (`nil` = All Projects). Same-project re-sets are no-ops.
+    func setProject(_ id: String?) async {
+        guard projectID != id else { return }
+        projectID = id
+        await fetch()
+    }
+
     /// The content bounds in graph space (what fit/recenter/clamp measure) —
     /// M2.7: moved from the view so the model's zoom/fit/recenter paths and
     /// the view's pan clamping measure the SAME bounds.
@@ -788,7 +799,7 @@ final class GraphModel {
         let generation = fetchGeneration
         phase = .loading
         do {
-            let graph = try await service().graph(days: filters.daysParameter, project: nil)
+            let graph = try await service().graph(days: filters.daysParameter, project: projectID)
             guard generation == fetchGeneration else { return } // superseded by a newer filter change
             payload = graph
             if graph.isEmpty {

@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Sidebar destinations (FR-1): Projects / Library (Graph, Timeline, Knowledge) /
-/// Curation (Review). M2: Graph is live; Timeline/Knowledge arrive in M3 and
-/// Review in M4 (spec §6.3) — they render placeholder detail views until then.
+/// Curation (Review). M3: Graph, Timeline, and Knowledge are live; Review
+/// renders its honest "in development" state until M4 (spec §6.3).
 enum Destination: String, Hashable, CaseIterable, Identifiable {
     case graph
     case timeline
@@ -74,14 +74,62 @@ struct ContentView: View {
     /// column AND the Tier-3 panel window share ONE instance — two
     /// presentations of the same selection and drill-down stack.
     @Environment(InspectorModel.self) private var inspectorModel
+    /// The M3 library model (projects + timeline + knowledge + export), also
+    /// created by `AglogApp` — the sidebar, both Library views, the timeline
+    /// toolbar button, and the File-menu ⌘E command all drive the same paths.
+    @Environment(LibraryModel.self) private var libraryModel
     /// Tier 3 (M2.6): opens/focuses the pop-out inspector panel; wired into
     /// `graphModel.openInspectorPanel` so the View menu and context menus
     /// (which cannot reach this environment) drive the same path.
     @Environment(\.openWindow) private var openWindow
 
     @State private var destination: Destination? = .graph
+    /// Guard for the transient export-confirmation timer (a newer success
+    /// must never be dismissed by an older timer).
+    @State private var exportConfirmationEpoch = 0
 
     var body: some View {
+        // M3 (FR-10): the export result is an APP-LEVEL action result (the
+        // File menu's ⌘E works from any destination), so its surface lives
+        // here — in a VSTACK, not an overlay: the banner PUSHES the split
+        // view down instead of z-fighting any view-local banner (the
+        // one-surface-per-purpose rule holds by construction, not by luck).
+        VStack(spacing: 0) {
+            exportBanner
+            splitView
+        }
+        .task {
+            await appModel.run()
+        }
+        .task {
+            // FR-1: the dynamic projects list loads on (re)connect.
+            if appModel.state == .connected {
+                await libraryModel.loadProjects()
+            }
+        }
+        .onChange(of: appModel.state) { _, state in
+            if state == .connected {
+                Task { await libraryModel.loadProjects() }
+            }
+        }
+        .onChange(of: libraryModel.selectedProjectID) { _, projectID in
+            // FR-1: selecting a project re-queries the GRAPH (the timeline
+            // refetch lives in LibraryModel.selectProject itself).
+            Task { await graphModel.setProject(projectID) }
+        }
+        .onChange(of: libraryModel.exportPhase) { _, phase in
+            guard case .succeeded = phase else { return }
+            exportConfirmationEpoch += 1
+            let epoch = exportConfirmationEpoch
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                guard epoch == exportConfirmationEpoch else { return }
+                libraryModel.dismissExportConfirmation()
+            }
+        }
+    }
+
+    private var splitView: some View {
         @Bindable var model = graphModel
         return NavigationSplitView {
             SidebarView(selection: $destination)
@@ -128,9 +176,6 @@ struct ContentView: View {
                 )
         }
         .task {
-            await appModel.run()
-        }
-        .task {
             // Tier 3 (M2.6): every surface (menu bar, context menu, popover)
             // escalates through `graphModel.showInspectorPanel()`, which
             // calls this closure — `.commands` cannot capture the
@@ -151,37 +196,106 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - FR-10 export surface (app-level; see the VStack note in `body`)
+
+    @ViewBuilder
+    private var exportBanner: some View {
+        switch libraryModel.exportPhase {
+        case .idle, .fetching:
+            EmptyView()
+        case .succeeded(let url):
+            StateBanner(
+                icon: "checkmark.circle",
+                text: "Exported workstream to \(url.lastPathComponent)",
+                actionTitle: "Dismiss"
+            ) {
+                libraryModel.dismissExportConfirmation()
+            }
+            .padding(.top, 8)
+            .accessibilityIdentifier("banner.exportSuccess")
+        case .failed(let message):
+            StateBanner(
+                icon: "exclamationmark.triangle",
+                text: "Workstream export failed — \(message)",
+                actionTitle: "Retry"
+            ) {
+                Task { await libraryModel.exportWorkstream() }
+            }
+            .padding(.top, 8)
+            .accessibilityIdentifier("banner.exportFailure")
+        }
+    }
+
     @ViewBuilder
     private var detail: some View {
         switch destination {
         case .graph:
             GraphView(model: graphModel)
         case .timeline:
-            upcomingDestination(.timeline, milestone: "M3")
+            TimelineView()
         case .knowledge:
-            upcomingDestination(.knowledge, milestone: "M3")
+            KnowledgeView(
+                onRevealInTimeline: { activityID in
+                    // The discovered-in link: reveal the session in the
+                    // timeline (the model's request drives the table
+                    // selection), then switch the destination.
+                    libraryModel.reveal(activityID: activityID)
+                    destination = .timeline
+                },
+                onShowInGraph: { id in
+                    // Chip escalation: select the node, present the study
+                    // surface (the established inspect path), switch over.
+                    graphModel.inspect(id)
+                    destination = .graph
+                }
+            )
         case .review:
-            upcomingDestination(.review, milestone: "M4")
+            // The plan's M3 note: Review stays a placeholder but renders the
+            // honest "in development" state — never a blank canvas.
+            ContentUnavailableView(
+                "Review",
+                systemImage: Destination.review.systemImage,
+                description: Text("In development — the curation report (findings grouped by kind, suggested links, and the apply dialog) arrives in milestone M4. Run `aglog review` in your terminal for the report today.")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("review.placeholder")
         case nil:
             Text("Select a destination in the sidebar")
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
-
-    private func upcomingDestination(_ destination: Destination, milestone: String) -> some View {
-        ContentUnavailableView(
-            destination.title,
-            systemImage: destination.systemImage,
-            description: Text("This view arrives in milestone \(milestone) (spec §6.3).")
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
 }
 
 #Preview {
-    let model = AppModel(config: AppConfig())
+    let service = PreviewFixtureService()
+    let model = AppModel(config: AppConfig(), clientFactory: { _ in service })
+    let library = LibraryModel(service: { model.service })
     return ContentView()
         .environment(model)
         .environment(GraphModel(service: { model.service }))
+        .environment(library)
+}
+
+#Preview("Disconnected") {
+    let model = AppModel(config: AppConfig(), clientFactory: { _ in UnreachablePreviewService() })
+    let library = LibraryModel(service: { model.service })
+    return ContentView()
+        .environment(model)
+        .environment(GraphModel(service: { model.service }))
+        .environment(library)
+}
+
+/// Always-failing service for the disconnected-state preview.
+private struct UnreachablePreviewService: AglogServicing {
+    func meta() async throws -> Meta { throw URLError(.cannotConnectToHost) }
+    func graph(days: Int?, project: String?) async throws -> GraphPayload { throw URLError(.cannotConnectToHost) }
+    func document(id: String) async throws -> AglogDocument { throw URLError(.cannotConnectToHost) }
+    func rawDocument(id: String) async throws -> Data { throw URLError(.cannotConnectToHost) }
+    func projects() async throws -> [ProjectSummary] { throw URLError(.cannotConnectToHost) }
+    func timeline(project: String, days: Int?) async throws -> Timeline { throw URLError(.cannotConnectToHost) }
+    func workstream(project: String, days: Int?) async throws -> Data { throw URLError(.cannotConnectToHost) }
+    func review(days: Int?) async throws -> ReviewReport { throw URLError(.cannotConnectToHost) }
+    func cluster(k: Int?) async throws -> ClusterResponse { throw URLError(.cannotConnectToHost) }
+    func link(_ request: LinkRequest) async throws -> LinkResponse { throw URLError(.cannotConnectToHost) }
 }

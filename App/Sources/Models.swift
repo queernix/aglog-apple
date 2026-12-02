@@ -31,6 +31,16 @@ public struct Meta: Decodable, Hashable, Sendable {
     public var database: String { _database }
     public var isUp: Bool { _up }
 
+    /// Internal initializer (spec §6.5: internal init, private fields) —
+    /// fixture-shaped preview services build values without a server.
+    init(product: String, version: String, api: Int, database: String, up: Bool) {
+        self._product = product
+        self._version = version
+        self._api = api
+        self._database = database
+        self._up = up
+    }
+
     private enum CodingKeys: String, CodingKey {
         case _product = "product"
         case _version = "version"
@@ -120,6 +130,12 @@ public struct GraphPayload: Decodable, Hashable, Sendable {
     public var nodes: [GraphNode] { _nodes }
     public var links: [GraphLink] { _links }
     public var isEmpty: Bool { _nodes.isEmpty && _links.isEmpty }
+
+    /// Internal initializer (spec §6.5: internal init, private fields).
+    init(nodes: [GraphNode], links: [GraphLink]) {
+        self._nodes = nodes
+        self._links = links
+    }
 
     private enum CodingKeys: String, CodingKey {
         case _nodes = "nodes"
@@ -257,6 +273,12 @@ public struct ProjectSummary: Decodable, Hashable, Sendable {
     public var id: String { _id }
     public var name: String { _name }
 
+    /// Internal initializer (spec §6.5: internal init, private fields).
+    init(id: String, name: String) {
+        self._id = id
+        self._name = name
+    }
+
     private enum CodingKeys: String, CodingKey {
         case _id = "id"
         case _name = "name"
@@ -276,6 +298,15 @@ public struct Timeline: Decodable, Hashable, Sendable {
     public var sessions: [AglogDocument] { _sessions }
     public var activities: [AglogDocument] { _activities }
     public var knowledge: [AglogDocument] { _knowledge }
+
+    /// Internal initializer (spec §6.5: internal init, private fields) — tests
+    /// and previews build timelines from raw wire documents.
+    init(project: AglogDocument, sessions: [AglogDocument], activities: [AglogDocument], knowledge: [AglogDocument]) {
+        self._project = project
+        self._sessions = sessions
+        self._activities = activities
+        self._knowledge = knowledge
+    }
 
     private enum CodingKeys: String, CodingKey {
         case _project = "project"
@@ -419,6 +450,11 @@ public struct ClusterCounts: Decodable, Hashable, Sendable {
     /// Distinct cluster ids.
     public var clusters: Int { _clusters }
 
+    init(nodes: Int, clusters: Int) {
+        self._nodes = nodes
+        self._clusters = clusters
+    }
+
     private enum CodingKeys: String, CodingKey {
         case _nodes = "nodes"
         case _clusters = "clusters"
@@ -443,6 +479,14 @@ public struct ClusterResponse: Decodable, Hashable, Sendable {
     /// RFC 3339 generation timestamp, verbatim.
     public var generatedAt: String { _generatedAt }
     public var counts: ClusterCounts { _counts }
+
+    /// Internal initializer (spec §6.5: internal init, private fields).
+    init(assignments: [String: String], k: Int, generatedAt: String) {
+        self._assignments = assignments
+        self._k = k
+        self._generatedAt = generatedAt
+        self._counts = ClusterCounts(nodes: assignments.count, clusters: Set(assignments.values).count)
+    }
 
     private enum CodingKeys: String, CodingKey {
         case _assignments = "assignments"
@@ -493,6 +537,11 @@ public struct LinkResponse: Decodable, Hashable, Sendable {
     private let _result: LinkOutcome
 
     public var result: LinkOutcome { _result }
+
+    /// Internal initializer (spec §6.5: internal init, private fields).
+    init(result: LinkOutcome) {
+        self._result = result
+    }
 
     private enum CodingKeys: String, CodingKey {
         case _result = "result"

@@ -524,4 +524,130 @@ struct LiveConnectionTests {
             print("[live] AppModel → disconnected (\(model.lastError ?? "?"))")
         }
     }
+
+    // MARK: - M3: timeline, knowledge, workstream export (throwaway DB)
+
+    @Test("M3: live LibraryModel — projects, timeline sections, knowledge, export byte-verbatim")
+    func m3LibraryModelTimelineKnowledgeAndExportLive() async throws {
+        var evidence: [String: String] = [:]
+
+        try await Self.withLiveServer { fixture, provisioned in
+            let client = ApiClient(baseURL: fixture.serveURL, token: fixture.serverToken)
+            let projectID = "Project/aglog-apple-m1"
+
+            // FR-1: the dynamic projects list over the live server.
+            let projects = try await client.projects()
+            #expect(projects.map(\.id) == [projectID])
+            evidence["GET /projects"] = "200 \(projects.map(\.id))"
+
+            // The LibraryModel over the live client: the exact paths the app drives.
+            let library = LibraryModel(service: { client }, defaultDays: 0)
+            #expect(library.projectsPhase == .loading)
+            await library.loadProjects()
+            #expect(library.projectsPhase == .populated)
+            #expect(library.selectedProjectID == nil, "nothing is selected until the user picks a project")
+
+            // FR-8: selecting the project fetches + sections the timeline.
+            await library.selectProject(projectID)
+            #expect(library.timelinePhase == .populated)
+            let sections = library.sections
+            #expect(sections.count == 1, "one provisioned session")
+            #expect(sections[0].activityCount == 1)
+            #expect(sections[0].knowledgeCount == 1, "the provisioned lesson callouts its discovered_in activity")
+            let rowIDs = sections[0].rows.map(\.id)
+            #expect(rowIDs.last == provisioned.knowledgeID, "the callout row follows its anchor")
+            #expect(sections[0].rows.first?.kind == .activity)
+
+            // FR-9: the histogram derives from the same payload (1 activity → 1 bin).
+            #expect(library.histogram.count == 1)
+            #expect(library.histogram[0].count == 1)
+
+            // FR-11/FR-12: knowledge anatomy + client-side term search, live.
+            let entries = library.knowledgeEntries
+            #expect(entries.count == 1)
+            #expect(entries[0].about == ["Concept/sacct"])
+            #expect(entries[0].discoveredIn == provisioned.activityID)
+            library.knowledgeSearchText = "sacct"
+            #expect(library.filteredKnowledgeEntries.count == 1)
+            library.knowledgeSearchText = "nomatch-term"
+            #expect(library.filteredKnowledgeEntries.isEmpty)
+            library.knowledgeSearchText = ""
+
+            // The discovered-in session attribution (the knowledge view's link).
+            #expect(library.session(ofActivity: provisioned.activityID)?.id != nil)
+
+            // Reveal: the same-activity re-reveal must re-fire (epoch).
+            library.reveal(activityID: provisioned.activityID)
+            let first = library.revealRequest
+            library.reveal(activityID: provisioned.activityID)
+            #expect(library.revealRequest?.epoch != first?.epoch)
+
+            // FR-10 — THE byte gate: the client's /workstream bytes vs the
+            // CLI's `aglog workstream` rendering. Two known non-substantive
+            // deltas: the renderer stamps "generated <RFC3339>" at second
+            // granularity (a CLI run and an HTTP fetch a second apart differ
+            // only there), and the test's CLI capture trims the trailing
+            // newline. Normalize exactly those, then compare byte-for-byte
+            // (spec §6.4 Behavior diff gate; the verbatim servedBytes →
+            // export-file identity is asserted below, untouched).
+            let servedBytes = try await client.workstream(project: projectID, days: nil)
+            let cliText = try fixture.runCLI("workstream", "--project", "Aglog Apple M1")
+            if servedBytes == Data(cliText.utf8) {
+                evidence["GET /workstream vs CLI"] = "byte-identical (same generation second)"
+            } else {
+                let normalizedServed = try Self.normalizeRenderDeltas(servedBytes)
+                let normalizedCLI = try Self.normalizeRenderDeltas(Data(cliText.utf8))
+                #expect(normalizedServed == normalizedCLI,
+                        "workstream bytes differ beyond the generated-timestamp segment / trailing newline")
+                evidence["GET /workstream vs CLI"] =
+                    "identical modulo the generated timestamp (renderer stamps wall-clock seconds)"
+            }
+            #expect(String(decoding: servedBytes, as: UTF8.self).hasPrefix("# Workstream: Aglog Apple M1"))
+
+            // The export path end-to-end: fetch → injected panel → file, with
+            // the suggested filename slug, and the FILE byte-verbatim (FR-10).
+            let destination = FileManager.default.temporaryDirectory
+                .appending(path: "aglog-m3-live-export-\(UUID().uuidString).md")
+            var suggestedNames: [String] = []
+            library.savePanelPresenter = { name in
+                suggestedNames.append(name)
+                return destination
+            }
+            await library.exportWorkstream()
+            #expect(suggestedNames == ["workstream-aglog-apple-m1.md"],
+                    "FR-10 filename suggestion: workstream-<slug>.md")
+            guard case .succeeded(let url) = library.exportPhase else {
+                Issue.record("live export did not succeed: \(library.exportPhase)")
+                return
+            }
+            #expect(url == destination)
+            let written = try Data(contentsOf: destination)
+            #expect(written == servedBytes, "the exported file must carry the server bytes VERBATIM")
+            evidence["Export (FR-10)"] = "bytes=\(written.count) filename=\(suggestedNames.first ?? "?")"
+
+            try? FileManager.default.removeItem(at: destination)
+
+            let path = URL(fileURLWithPath: "/tmp/aglog-m3-live-evidence.json")
+            let payload = try JSONSerialization.data(
+                withJSONObject: ["database": fixture.database, "endpoints": evidence],
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            try payload.write(to: path)
+            print("[live] M3 evidence written to \(path.path)")
+        }
+    }
+
+    /// Normalizes the two known non-substantive deltas between a CLI capture
+    /// and a served /workstream body: the `generated <RFC3339>` stamp (the
+    /// renderer stamps wall-clock seconds) and the trailing newline (the CLI
+    /// capture trims it). Everything else must match byte-for-byte.
+    private static func normalizeRenderDeltas(_ data: Data) throws -> Data {
+        let text = try #require(String(data: data, encoding: .utf8))
+        let regularized = text.replacingOccurrences(
+            of: #"generated [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z"#,
+            with: "generated <ts>",
+            options: .regularExpression
+        )
+        return Data(regularized.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+    }
 }
