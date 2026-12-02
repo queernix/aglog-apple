@@ -42,6 +42,11 @@ xcodebuild -scheme Aglog build
 xcodebuild -scheme Aglog test
 ```
 
+> Verified: `build` succeeds headless (exit 0, 2026-12-02). `test` execution
+> requires a GUI login session — the `testmanagerd` LaunchAgent doesn't
+> register over headless SSH; the same suites run headless via `swift test`
+> (29/29, run twice: implementer + parent).
+
 Or open `Aglog.xcodeproj` and ⌘R the **Aglog** scheme: enter the server URL
 (default `http://127.0.0.1:8787`) and optional token, watch the status indicator
 flip when `aglog serve` starts/stops, and see the graph node/link counts.
