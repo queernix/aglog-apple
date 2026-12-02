@@ -34,15 +34,19 @@ enum Destination: String, Hashable, CaseIterable, Identifiable {
 /// trailing `.inspector` (FR-2). Selection state is shared: picking a graph node
 /// presents the inspector; the inspector's drill-down keeps its own stack.
 ///
-/// M2.5a fix (live-user report: "toolbar items overlap the inspector panel"):
-/// the `.inspector` now attaches to the **NavigationSplitView** — the level
-/// that owns the window toolbar — instead of the detail column. An inspector
-/// narrowing only the detail column left the window-level toolbar (time
-/// window, type filters, `.searchable`, and every M2.5a control) laid out at
-/// full window width, overlapping the inspector's leading edge. Attached at
-/// the split-view level the toolbar compresses and slides left with the
-/// inspector, for the pre-existing items and the new zoom/group-by/filter
-/// controls alike. Hierarchy fix only — no custom backgrounds (§6.1).
+/// M2.5a retest fix (live user: "toolbar items overlap the inspector panel",
+/// surviving the first split-view-level re-attachment): window-chrome items —
+/// notably `.searchable`'s window field and trailing toolbar buttons — lay out
+/// at window width regardless of where `.inspector` narrows. The construction
+/// is now conservative to the point of impossibility: **the inspected view
+/// owns everything that could overlap.**
+/// - `.inspector` attaches to the **detail column** (it narrows exactly the
+///   column whose content it overlays).
+/// - There are **no window-level toolbar items at all**: the graph controls
+///   live in `GraphView`'s own in-content control bar (inside the detail), and
+///   the inspector toggle is a trailing overlay on the detail column — both
+///   reflow with the inspector. Hierarchy fix only — no custom backgrounds
+///   behind the toolbar/inspector (§6.1).
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
 
@@ -61,23 +65,14 @@ struct ContentView: View {
             SidebarView(selection: $destination)
         } detail: {
             detail
-        }
-        .inspector(isPresented: $inspectorPresented) {
-            if let inspectorModel {
-                InspectorView(model: inspectorModel, rootID: selectedNodeID)
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    inspectorPresented.toggle()
-                } label: {
-                    Label("Toggle Inspector", systemImage: "sidebar.trailing")
+                .inspector(isPresented: $inspectorPresented) {
+                    if let inspectorModel {
+                        InspectorView(model: inspectorModel, rootID: selectedNodeID)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
-                .accessibilityLabel("Toggle inspector")
-            }
+                .overlay(alignment: .topTrailing) { inspectorToggle }
         }
         .task {
             await appModel.run()
@@ -93,6 +88,22 @@ struct ContentView: View {
         .onChange(of: selectedNodeID) { _, id in
             inspectorPresented = id != nil
         }
+    }
+
+    /// The inspector toggle — an in-content trailing overlay on the DETAIL
+    /// column (not a window toolbar item): it reflows with the inspector and
+    /// can never overlap it.
+    private var inspectorToggle: some View {
+        Button {
+            inspectorPresented.toggle()
+        } label: {
+            Label("Toggle Inspector", systemImage: "sidebar.trailing")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .padding(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 12))
+        .accessibilityLabel("Toggle inspector")
+        .help("Show or hide the inspector")
     }
 
     @ViewBuilder

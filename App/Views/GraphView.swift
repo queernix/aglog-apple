@@ -31,7 +31,10 @@ struct GraphView: View {
     // Interaction state (view-local; FR-5 pan/zoom persist for the session).
     /// THE pan/zoom state — one GraphViewport for every input modality.
     @State private var viewport = GraphViewport()
-    @State private var viewportAtDragStart: GraphViewport?
+    /// The drag-pan wiring seam (M2.5a retest fix): converts DragGesture's
+    /// cumulative translations into exact per-event deltas — the seam tests
+    /// pin fast/slow event sequences landing identically.
+    @State private var panSession = PanSession()
     @State private var draggedNodeID: String?
     @State private var hoveredNodeID: String?
     @State private var lastMagnification: CGFloat = 1
@@ -47,10 +50,20 @@ struct GraphView: View {
     private static let keyboardZoomStep: CGFloat = 1.25
 
     var body: some View {
-        @Bindable var model = model
         ZStack(alignment: .top) {
             content
-            banners
+            // In-content control bar (M2.5a retest fix): the graph view OWNS
+            // all of its controls — time window, type filters, group-by,
+            // search, recenter — inside the detail column the inspector
+            // narrows, so nothing can ever overlap the inspector panel.
+            // (Window-level toolbar items and `.searchable`'s window field
+            // laid out at full window width regardless of `.inspector` —
+            // the overlap the live user kept seeing.)
+            VStack(spacing: 8) {
+                controlBar
+                banners
+            }
+            .padding(EdgeInsets(top: 8, leading: 8, bottom: 0, trailing: 8))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .bottomTrailing) { zoomOverlay }
@@ -59,12 +72,6 @@ struct GraphView: View {
             handleWheel(delta: delta, location: location, commandPressed: commandPressed)
         })
         #endif
-        .toolbar { toolbarContent }
-        .searchable(
-            text: $model.searchText,
-            placement: .toolbar,
-            prompt: "Search labels or ids"
-        )
         .task {
             // (Re)fetch on appearance only when there is nothing to show yet —
             // switching destinations preserves view state (FR-17).
@@ -326,35 +333,38 @@ struct GraphView: View {
 
     // MARK: - Gestures (FR-5; pan = the M2.5a 1:1 fix)
 
-    /// One drag does both jobs: start on a node (within its DRAWN radius plus a
-    /// small slop — the M2 flat 12pt floor is what turned pans into node
-    /// drags) → drag that node (session-persisted reposition); otherwise pan
-    /// the canvas 1:1, rubber-band clamped so the graph can never be flung
-    /// fully out of view. No residual momentum: the pan is a pure function of
-    /// the drag anchor + the pointer's motion.
+    /// One drag does both jobs: start on a node's DRAWN body (no pointer slop
+    /// on the drag-start classification — the slop was what kept turning pan
+    /// attempts into hub drags on the dense real graph) → drag that node,
+    /// clamped to the visible canvas so a hub can never be flung off screen;
+    /// otherwise pan 1:1 through the PanSession seam, rubber-band clamped so
+    /// the graph can never be flung fully out of view. No residual momentum.
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
                 if draggedNodeID == nil {
-                    if let hit = hitTest(value.startLocation) {
+                    if let hit = hitTest(value.startLocation, slop: 0) {
                         draggedNodeID = hit
                     } else {
-                        viewportAtDragStart = viewport
+                        panSession.begin(from: viewport)
                     }
                 }
                 if let id = draggedNodeID {
-                    model.moveNode(id, to: viewport.toGraph(value.location))
-                } else if let start = viewportAtDragStart {
-                    viewport = start.panned(
-                        by: CGSize(width: value.translation.width, height: value.translation.height),
-                        rubberBanding: contentBounds,
-                        in: canvasSize ?? .zero
-                    )
+                    // Node drags clamp to the visible canvas (+ slop): a
+                    // mis-grabbed hub can never carry part of the graph away.
+                    let target = viewport.clampedNode(viewport.toGraph(value.location), in: canvasSize ?? .zero)
+                    model.moveNode(id, to: target)
+                } else if let updated = panSession.update(
+                    cumulative: CGSize(width: value.translation.width, height: value.translation.height),
+                    rubberBanding: contentBounds,
+                    in: canvasSize ?? .zero
+                ) {
+                    viewport = updated
                 }
             }
             .onEnded { _ in
                 draggedNodeID = nil
-                viewportAtDragStart = nil
+                panSession.end()
             }
     }
 
@@ -466,22 +476,39 @@ struct GraphView: View {
         viewport = GraphViewport.fitting(contentBounds: bounds, in: size)
     }
 
-    // MARK: - Toolbar (FR-6 + M2.5a controls)
+    // MARK: - In-content control bar (owns every graph control — see body)
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
+    /// The graph's controls, rendered INSIDE the detail column (above the
+    /// canvas): time window, type filters, group-by, search (FR-7 — the spec
+    /// requires the search behavior, not a window-toolbar placement), and
+    /// Recenter (⇧⌘R). Fit (⌘0) lives colocated with the zoom controls in the
+    /// bottom-trailing overlay (live-user addition). Standard components only.
+    private var controlBar: some View {
+        @Bindable var model = model
+        return HStack(spacing: 10) {
             Picker("Time window", selection: timeWindowBinding) {
                 ForEach(GraphFilters.DaysWindow.allCases, id: \.self) { window in
                     Text(window.title).tag(window)
                 }
             }
             .pickerStyle(.segmented)
+            .frame(width: 232)
             .accessibilityLabel("Time window filter")
 
             typeFilterMenu
 
             groupByMenu
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Search labels or ids", text: $model.searchText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 170)
+            }
+            .accessibilityLabel("Search labels or ids")
+
+            Spacer(minLength: 8)
 
             Button {
                 recenter()
@@ -491,16 +518,11 @@ struct GraphView: View {
             .keyboardShortcut("r", modifiers: [.command, .shift])
             .accessibilityLabel("Recenter on selection, or the graph center")
             .help("Recenter (⇧⌘R) — centers the current selection, else the graph, at the current zoom")
-
-            Button {
-                fit()
-            } label: {
-                Label("Fit", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
-            }
-            .keyboardShortcut("0", modifiers: .command)
-            .accessibilityLabel("Fit graph to view")
-            .help("Fit to view (⌘0) — zooms to show the whole graph")
         }
+        .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Graph controls")
     }
 
     /// Type filters with Select All / Deselect All (live-user addition).
@@ -618,6 +640,17 @@ struct GraphView: View {
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 40, alignment: .trailing)
                 .accessibilityHidden(true) // the slider carries the value
+
+            // Fit-to-view, colocated with the zoom controls (live-user
+            // addition): the one-action "show me everything" reset.
+            Button {
+                fit()
+            } label: {
+                Image(systemName: "arrow.up.left.and.down.right.magnifyingglass")
+            }
+            .keyboardShortcut("0", modifiers: .command)
+            .accessibilityLabel("Fit graph to view")
+            .help("Fit to view (⌘0) — zooms to show the whole graph")
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
@@ -645,15 +678,18 @@ struct GraphView: View {
             : GraphViewport.nodeRadius(at: viewport.scale)
     }
 
-    /// Topmost node under the location (reverse draw order). The hit radius is
-    /// the DRAWN radius plus a small pointer slop — the M2 flat 12pt floor
-    /// (4× a node's drawn size at fit zoom) is what made pans grab nodes.
-    private func hitTest(_ location: CGPoint) -> String? {
+    /// Topmost node under the location (reverse draw order). `slop` is the
+    /// pointer tolerance beyond the DRAWN radius: taps/hover use the default
+    /// (generous); the drag-start classification passes 0 — only a node's
+    /// drawn body grabs the drag, so empty-space pans stay pans even on the
+    /// dense real graph (the M2 flat 12pt floor + slop made ~half the canvas
+    /// grabbable, turning pans into hub drags — the fling).
+    private func hitTest(_ location: CGPoint, slop: CGFloat = GraphViewport.hitSlop) -> String? {
         let positions = displayPositions(model.displayNodes)
         for node in model.displayNodes.reversed() {
             guard let position = positions[node.id] else { continue }
             let center = viewport.toView(position)
-            let hitRadius = GraphViewport.hitRadius(nodeRadius: drawnRadius(for: node))
+            let hitRadius = GraphViewport.hitRadius(nodeRadius: drawnRadius(for: node), slop: slop)
             if hypot(location.x - center.x, location.y - center.y) <= hitRadius {
                 return node.id
             }

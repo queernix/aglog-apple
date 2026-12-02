@@ -123,6 +123,32 @@ struct GraphViewportTests {
         #expect(clamped.pan.height >= free.loY - 1e-6 && clamped.pan.height <= free.hiY + 1e-6)
     }
 
+    // MARK: - Node-drag clamp (a hub can never be flung off screen)
+
+    @Test func nodeDragCannotLeaveTheVisibleCanvas() {
+        let viewport = GraphViewport(scale: 0.5, pan: CGSize(width: 50, height: 40))
+        let canvas = CGSize(width: 800, height: 600)
+
+        // A flung mega-hub clamps to the visible canvas (+ slop).
+        let flung = viewport.clampedNode(CGPoint(x: 1e6, y: 1e6), in: canvas)
+        let flungScreen = viewport.toView(flung)
+        #expect(flungScreen.x <= canvas.width + 80 + 1e-6, "x = \(flungScreen.x)")
+        #expect(flungScreen.y <= canvas.height + 80 + 1e-6, "y = \(flungScreen.y)")
+
+        let flungBack = viewport.clampedNode(CGPoint(x: -1e6, y: -1e6), in: canvas)
+        let flungBackScreen = viewport.toView(flungBack)
+        #expect(flungBackScreen.x >= -80 - 1e-6)
+        #expect(flungBackScreen.y >= -80 - 1e-6)
+
+        // In-canvas positions pass through untouched (1:1 node drag).
+        let inside = CGPoint(x: 300, y: 200)
+        #expect(viewport.clampedNode(inside, in: canvas) == inside)
+
+        // Degenerate canvas (unknown size): no clamp, no crash.
+        let wild = CGPoint(x: 9e9, y: -9e9)
+        #expect(viewport.clampedNode(wild, in: .zero) == wild)
+    }
+
     // MARK: - Hit-test radius (the misclassification pin)
 
     @Test func hitRadiusTracksTheDrawnNodeRadius() {

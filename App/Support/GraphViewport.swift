@@ -21,10 +21,15 @@ struct GraphViewport: Equatable, Sendable {
     /// Content inset when fitting (⌘0) — keeps border nodes off the edges.
     static let fitPadding: CGFloat = 40
     /// How far past the free pan range the content may be dragged (damped).
-    static let rubberBandDamping: CGFloat = 0.35
+    /// Tightened after the live-user retest: the content keeps a guaranteed
+    /// ≥ ~17pt intersection with the viewport on every axis, at any drag speed.
+    static let rubberBandDamping: CGFloat = 0.3
     /// Pointer slop added to the drawn node radius for hit-testing (NOT a
     /// flat floor — see `hitRadius(nodeRadius:)`).
     static let hitSlop: CGFloat = 4
+    /// A dragged node may sit this far outside the visible canvas — no
+    /// further: a hub drag can never fling part of the graph off screen.
+    static let nodeDragSlop: CGFloat = 80
 
     /// The free pan range along both axes: within `[lo, hi]` the pan is exact
     /// 1:1; past it the motion is damped up to `rubber` points per axis before
@@ -91,9 +96,25 @@ struct GraphViewport: Equatable, Sendable {
         return viewport
     }
 
+    /// A dragged node's position, clamped so the node stays within the visible
+    /// canvas (plus `nodeDragSlop`): a node drag — the path a pan attempt
+    /// takes when the press lands on a hub — can never fling a node (and its
+    /// neighborhood) off screen. Inside the canvas the position is untouched
+    /// (the drag itself stays 1:1).
+    func clampedNode(_ graphPoint: CGPoint, in canvasSize: CGSize) -> CGPoint {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return graphPoint }
+        let screen = toView(graphPoint)
+        let clamped = CGPoint(
+            x: min(max(screen.x, -Self.nodeDragSlop), canvasSize.width + Self.nodeDragSlop),
+            y: min(max(screen.y, -Self.nodeDragSlop), canvasSize.height + Self.nodeDragSlop)
+        )
+        return toGraph(clamped)
+    }
+
     /// The free pan range for the given content/canvas, per axis. The bounds
     /// guarantee at least `keep` points of content stay visible at each edge
-    /// (`keep` scales with the content's on-screen size, 8…80pt).
+    /// (`keep` scales with the content's on-screen size, 24…120pt — tightened
+    /// after the live-user retest so the graph can never look "gone").
     static func freePanRange(contentBounds: CGRect, scale: CGFloat, canvasSize: CGSize) -> FreePanRange {
         let (loX, hiX, rubberX) = axisBounds(
             contentMin: contentBounds.minX, contentMax: contentBounds.maxX,
@@ -117,7 +138,7 @@ struct GraphViewport: Equatable, Sendable {
         guard extent > 0, canvasExtent > 0 else {
             return (lo: -.greatestFiniteMagnitude, hi: .greatestFiniteMagnitude, rubber: 0)
         }
-        let keep = min(80, max(8, extent / 2))
+        let keep = min(120, max(24, extent / 2))
         var lo = keep - contentMax * scale
         var hi = canvasExtent - keep - contentMin * scale
         if lo > hi {
@@ -126,7 +147,7 @@ struct GraphViewport: Equatable, Sendable {
             lo = mid
             hi = mid
         }
-        return (lo: lo, hi: hi, rubber: min(100, keep))
+        return (lo: lo, hi: hi, rubber: min(80, keep))
     }
 
     /// Stateless rubber-band damping: inside the range the target passes
@@ -233,10 +254,12 @@ struct GraphViewport: Equatable, Sendable {
         return nodeRadius(at: scale) * multiplier
     }
 
-    /// Hit radius: the DRAWN radius plus a small pointer slop — never a flat
-    /// floor. (M2 used max(r, 12), which at the real graph's fit zoom hit-tested
-    /// nodes at 4× their drawn size and turned pan attempts into node drags.)
-    static func hitRadius(nodeRadius: CGFloat) -> CGFloat {
-        nodeRadius + hitSlop
+    /// Hit radius: the DRAWN radius plus a pointer slop — never a flat floor.
+    /// (M2 used max(r, 12), which at the real graph's fit zoom hit-tested
+    /// nodes at 4× their drawn size and turned pan attempts into node drags.
+    /// The drag-start classification passes `slop: 0` — a node's drawn body
+    /// only; taps and hover keep the default generosity.)
+    static func hitRadius(nodeRadius: CGFloat, slop: CGFloat = hitSlop) -> CGFloat {
+        nodeRadius + slop
     }
 }
