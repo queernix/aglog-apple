@@ -68,3 +68,20 @@ public struct AglogHTTPError: Error, Hashable, Sendable {
         self.httpStatusCode = httpStatusCode
     }
 }
+
+/// Shared user-facing error text (spec §3.1: the envelope `message` renders
+/// verbatim; every state view uses this formatting).
+enum AglogErrorDescription {
+    static func describe(_ error: Error) -> String {
+        switch error {
+        case let apiError as AglogAPIError:
+            "\(apiError.code.rawValue): \(apiError.message)"
+        case let httpError as AglogHTTPError:
+            "HTTP \(httpError.httpStatusCode)"
+        case let urlError as URLError:
+            urlError.localizedDescription
+        default:
+            String(describing: error)
+        }
+    }
+}

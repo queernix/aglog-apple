@@ -39,6 +39,10 @@ public final class ApiClient: AglogServicing {
         try await get("doc", query: [("id", id)])
     }
 
+    public func rawDocument(id: String) async throws -> Data {
+        try await getData("doc", query: [("id", id)])
+    }
+
     public func projects() async throws -> [ProjectSummary] {
         try await get("projects")
     }

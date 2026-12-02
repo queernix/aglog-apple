@@ -93,6 +93,10 @@ final class AppModel {
         client = clientFactory(config)
     }
 
+    /// The live client for feature views/models (spec §6.5: views depend on the
+    /// protocol). Computed so a config-triggered client rebuild is always visible.
+    var service: any AglogServicing { client }
+
     // MARK: M1 connection proof — fetch the graph summary through the typed client
 
     func refreshGraphSummary() async {
@@ -109,16 +113,6 @@ final class AppModel {
     }
 
     private static func describe(_ error: Error) -> String {
-        switch error {
-        case let apiError as AglogAPIError:
-            // Spec §3.1: render `message` verbatim.
-            "\(apiError.code.rawValue): \(apiError.message)"
-        case let httpError as AglogHTTPError:
-            "HTTP \(httpError.httpStatusCode)"
-        case let urlError as URLError:
-            urlError.localizedDescription
-        default:
-            String(describing: error)
-        }
+        AglogErrorDescription.describe(error)
     }
 }

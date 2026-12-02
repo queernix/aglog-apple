@@ -286,6 +286,24 @@ struct LiveConnectionTests {
             #expect(!graph.links.contains { $0.rel == .actors })
             evidence["GET /graph"] = "200 nodes=\(graph.nodes.count) links=\(graph.links.count)"
 
+            // 3b. FR-6: the filtered re-query path — days + project parameters live
+            // against a real server (M2 filter wiring).
+            let filtered = try await client.graph(days: 7, project: "Project/aglog-apple-m1")
+            #expect(filtered.nodes.contains { $0.id == "Project/aglog-apple-m1" })
+            #expect(filtered.nodes.count <= graph.nodes.count)
+            evidence["GET /graph?days=7&project=…"] =
+                "200 nodes=\(filtered.nodes.count) links=\(filtered.links.count)"
+
+            // 3c. FR-21: rawDocument returns the verbatim /doc payload; the typed
+            // decode of the same bytes agrees.
+            let rawConcept = try await client.rawDocument(id: "Concept/sacct")
+            let typedFromRaw = try JSONDecoder().decode(AglogDocument.self, from: rawConcept)
+            #expect(typedFromRaw.id == "Concept/sacct")
+            #expect(typedFromRaw.label == "sacct")
+            #expect(String(decoding: rawConcept, as: UTF8.self).contains("Concept/sacct"))
+            evidence["GET /doc raw bytes (FR-21)"] =
+                "200 bytes=\(rawConcept.count) type=\(typedFromRaw.type)"
+
             // 4. projects → 200, sorted array.
             let projects = try await client.projects()
             #expect(projects.map(\.id) == ["Project/aglog-apple-m1"])

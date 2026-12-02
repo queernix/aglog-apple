@@ -1,39 +1,37 @@
 import SwiftUI
 
-/// FR-1 sidebar structure (Projects / Library / Curation). M1: destinations are
-/// placeholders — Graph, Timeline, Knowledge, and Review views arrive in M2–M4.
-/// Sidebar selection persistence across relaunches also lands with those views.
+/// FR-1 sidebar structure: Projects / Library / Curation, in order. M2: the
+/// Library destinations select live views (Graph live; the rest placeholder
+/// detail until M3/M4). The Projects section becomes the dynamic `/projects`
+/// list when the Timeline lands (M3) — it shows the connected database until then.
 struct SidebarView: View {
     @Environment(AppModel.self) private var appModel
+    @Binding var selection: Destination?
 
     var body: some View {
-        List {
-            // FR-1 §1: Projects — dynamic list from /projects (placeholder in M1).
+        List(selection: $selection) {
             Section("Projects") {
                 if let meta = appModel.meta {
                     Label(meta.database, systemImage: "folder")
                         .foregroundStyle(.secondary)
+                        .help("Dynamic project list arrives with the Timeline view (M3)")
                 } else {
                     Label("No server connection", systemImage: "folder.badge.questionmark")
                         .foregroundStyle(.secondary)
                 }
             }
             Section("Library") {
-                destinationPlaceholder("Graph", systemImage: "circle.hexagongrid")
-                destinationPlaceholder("Timeline", systemImage: "calendar.day.timeline.left")
-                destinationPlaceholder("Knowledge", systemImage: "book")
+                ForEach([Destination.graph, .timeline, .knowledge]) { destination in
+                    Label(destination.title, systemImage: destination.systemImage)
+                        .tag(Optional(destination))
+                }
             }
             Section("Curation") {
-                destinationPlaceholder("Review", systemImage: "checklist")
+                Label(Destination.review.title, systemImage: Destination.review.systemImage)
+                    .tag(Optional(Destination.review))
             }
         }
         .listStyle(.sidebar)
         .navigationTitle("Aglog")
-    }
-
-    private func destinationPlaceholder(_ title: String, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .foregroundStyle(.secondary)
-            .help("\(title) arrives in a later milestone (spec §6.3)")
     }
 }

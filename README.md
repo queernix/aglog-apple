@@ -10,24 +10,40 @@ launching will live behind `#if os(macOS)` in `Support/`).
 come from the AGPL-3.0 core repo and are pinned at a commit recorded in
 [`Vendor/README.md`](Vendor/README.md).
 
-## Status — Milestone M1 (spec §6.3)
+## Status — Milestone M2 (spec §6.3)
 
-Scaffold + vendored contract + typed API client + fixture conformance tests + live
-connection tests. Visual design (Liquid Glass pass, §6.1) starts in M2; M1 views are
-deliberately plain.
+M1 scaffold + vendored contract + typed API client + fixture conformance tests + live
+connection tests, plus the M2 graph view: force-directed layout (`Support/ForceLayout`,
+pure value type, unit-tested incl. a synthetic 1k-node NFR-1 perf bound), Canvas graph
+rendering (FR-4: labeled circles colored by node type via asset-catalog colors with dark
+variants; edges colored by rel), pan / pointer-anchored zoom / node drag / hover /
+select (FR-5), toolbar time-window + type filters (FR-6), `.searchable` label search
+with dimming (FR-7), and the trailing `.inspector` drill-down with breadcrumb stack
+(FR-2), FR-21 research-telemetry fields (inspector-only) and verbatim raw-JSON
+copy/export. Standard components only — Liquid Glass arrives free from
+`NavigationSplitView`/system toolbar/`.searchable`/`.inspector` (§6.1).
 
 - `App/Sources/` — typed wire models for every endpoint (spec §3.2), `AglogServicing`
-  protocol (spec §6.5), `ApiClient` (URLSession + bearer auth + error-envelope
-  decoding). No third-party dependencies.
-- `App/Views/` — M1 shell: FR-1 sidebar placeholders + the connection surface
-  (URL + bearer token entry, live `/meta` status, graph summary — FR-17).
-- `App/Support/` — `AppConfig` (FR-19 persistence: base URL / binary path / default
-  window in UserDefaults; **bearer token in Keychain**), `ServerBinaryLocator`
-  (FR-18 GUI-PATH probing, pure + unit-tested).
+  protocol (spec §6.5; `rawDocument(id:)` returns the verbatim `/doc` bytes for the
+  FR-21 export), `ApiClient` (URLSession + bearer auth + error-envelope decoding).
+  No third-party dependencies.
+- `App/Views/` — `ContentView` (NavigationSplitView + destination wiring + shared
+  selection), `SidebarView` (FR-1 destinations), `GraphView` (FR-4–FR-7 + NFR-4
+  accessibilityChildren), `InspectorView` (FR-2 + FR-21 + raw-JSON export),
+  `SettingsView` (FR-19). Timeline/Knowledge (M3) and Review (M4) render
+  placeholders.
+- `App/Support/` — `AppConfig` (FR-19; **bearer token in Keychain**),
+  `ServerBinaryLocator` (FR-18 GUI-PATH probing), `ForceLayout` (deterministic
+  Fruchterman–Reingold grid variant), `GraphModel`/`InspectorModel` (state matrix +
+  pure filter/search/reference logic), `NodeTypeColor` (8 asset-catalog colors with
+  system-palette fallbacks), `PasteboardWriter` (the one AppKit interop point).
 - `Tests/` — Swift Testing. All 13 vendored fixtures decode with typed assertions;
-  offline `ApiClient` tests via `URLProtocol` stub; live tests spin up a real
-  `aglog serve` against a throwaway TerminusDB database (`aglog_test_apple_m1`,
-  never the production `agentlog` DB) and tear it down afterwards.
+  ForceLayout determinism/order-stability/disconnected-components/1k-perf suite;
+  graph filter/search/view-model suite; inspector drill-down/FR-21-placement suite
+  (all against stub `AglogServicing`); offline `ApiClient` tests via `URLProtocol`
+  stub; live tests spin up a real `aglog serve` against a throwaway TerminusDB
+  database (`aglog_test_apple_m1`, never the production `agentlog` DB) and tear it
+  down afterwards — the M2 filter re-query and raw-`/doc` paths run live too.
 
 ## Build & test
 

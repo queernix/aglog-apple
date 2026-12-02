@@ -15,6 +15,14 @@ public protocol AglogServicing: Sendable {
     /// `GET /api/v1/doc?id=<id>` — one raw document (any type), or 404.
     func document(id: String) async throws -> AglogDocument
 
+    /// `GET /api/v1/doc?id=<id>` — the same endpoint's payload as **unmodified
+    /// bytes**. FR-21 requires export/copy of the raw document JSON *verbatim*;
+    /// the typed decode above cannot round-trip unknown additive fields (spec
+    /// §3.1: clients ignore them), so the verbatim accessor is the export path.
+    /// Callers decode `AglogDocument` from these bytes themselves (one HTTP call,
+    /// both representations).
+    func rawDocument(id: String) async throws -> Data
+
     /// `GET /api/v1/projects` — id/name array sorted by name (the only ordering guarantee).
     func projects() async throws -> [ProjectSummary]
 
