@@ -134,6 +134,7 @@ struct ContentView: View {
             systemImage: destination.systemImage,
             description: Text("This view arrives in milestone \(milestone) (spec §6.3).")
         )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

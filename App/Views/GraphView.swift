@@ -57,16 +57,27 @@ struct GraphView: View {
             // search, recenter — inside the detail column the inspector
             // narrows, so nothing can ever overlap the inspector panel.
             // (Window-level toolbar items and `.searchable`'s window field
-            // laid out at full window width regardless of `.inspector` —
-            // the overlap the live user kept seeing.)
+            // laid out at full window width regardless of `.inspector`.)
+            //
+            // Disconnected-state fix (live-user retest): the bar renders only
+            // when a payload exists (decision: graph controls do nothing
+            // without data — the connection surface shows alone), and every
+            // state view fills the space so the bar can never end up in a
+            // mid-canvas cluster (the collapsed-ZStack centering bug).
             VStack(spacing: 8) {
-                controlBar
+                if showsGraphSurface {
+                    controlBar
+                }
                 banners
             }
             .padding(EdgeInsets(top: 8, leading: 8, bottom: 0, trailing: 8))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .bottomTrailing) { zoomOverlay }
+        .overlay(alignment: .bottomTrailing) {
+            if showsGraphSurface {
+                zoomOverlay
+            }
+        }
         #if os(macOS)
         .background(GraphWheelCatcher { delta, location, commandPressed in
             handleWheel(delta: delta, location: location, commandPressed: commandPressed)
@@ -113,15 +124,24 @@ struct GraphView: View {
             GraphEmptyState {
                 Task { await model.retry() }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .populated:
             populatedContent
-        case .failed:
+        case .failed(let message):
             if model.payload != nil {
                 populatedContent // previous graph stays visible under the banner (FR-17)
             } else {
-                GraphErrorState {
-                    Task { await model.retry() }
+                // The ONE connection-failure surface: the verbatim error plus
+                // a single action that both re-probes the connection and
+                // refetches the graph (previously the same failure rendered
+                // here AND in two banners — three stacked messages).
+                GraphErrorState(message: message) {
+                    Task {
+                        await appModel.probeOnce()
+                        await model.retry()
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -135,15 +155,36 @@ struct GraphView: View {
             GraphAllFilteredOutState {
                 Task { await model.setAllTypesVisible(true) }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             canvasBody
         }
     }
 
+    // One message per purpose: when the full-screen error state shows the
+    // connection failure (nothing fetched), the banners stay hidden — they
+    // would duplicate it. Over live content the FR-17 disconnect banner and
+    // the graph-failure banner (previous data still visible) ride at the top,
+    // 8pt-spaced in one defined stack. Nothing ever z-fights the state views:
+    // every state view fills the space.
+    private var showsFullScreenError: Bool {
+        if case .failed = model.phase, model.payload == nil { return true }
+        return false
+    }
+
+    /// The graph controls render only when a payload exists: without data
+    /// they do nothing, and the disconnected/unconfigured surface shows the
+    /// connection message alone (live-user retest decision).
+    private var showsGraphSurface: Bool {
+        model.payload != nil
+    }
+
     private var banners: some View {
         VStack(spacing: 8) {
-            // FR-17: non-blocking disconnect banner with Reconnect.
-            if appModel.state == .disconnected {
+            // FR-17: non-blocking disconnect banner with Reconnect — over
+            // live content or while loading; hidden when the full-screen
+            // error state already carries the failure.
+            if appModel.state == .disconnected, !showsFullScreenError {
                 banner(
                     icon: "wifi.slash",
                     text: appModel.lastError ?? "Disconnected from server",
@@ -152,7 +193,9 @@ struct GraphView: View {
                     Task { await appModel.probeOnce() }
                 }
             }
-            if case .failed(let message) = model.phase {
+            // The graph-fetch failure banner appears only over previously
+            // fetched data; with nothing fetched, the error state shows it.
+            if case .failed(let message) = model.phase, model.payload != nil {
                 banner(
                     icon: "exclamationmark.triangle",
                     text: message,
@@ -775,16 +818,28 @@ struct GraphAllFilteredOutState: View {
 }
 
 struct GraphErrorState: View {
+    /// The verbatim error message (spec §3.1 envelope text) — the single
+    /// surface that carries the connection failure when nothing was fetched.
+    let message: String
+    /// Retry = one action that re-probes the connection AND refetches.
     let retry: () -> Void
 
     var body: some View {
         ContentUnavailableView {
             Label("Couldn't load the graph", systemImage: "exclamationmark.triangle")
         } description: {
-            Text("The server didn't answer. Check that `aglog serve` is running, then retry.")
+            VStack(spacing: 6) {
+                Text(message)
+                Text("Check that `aglog serve` is running, then retry.")
+                    .foregroundStyle(.tertiary)
+            }
         } actions: {
             Button("Retry", action: retry)
+                .buttonStyle(.borderedProminent)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity) // never mid-canvas
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Couldn't load the graph. \(message)")
     }
 }
 
