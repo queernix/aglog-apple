@@ -32,6 +32,13 @@ import XCTest
 ///     pan events. A build where the panel merely overlays the toolbar
 ///     writes NO toolbar frame events on toggle — the convicted M2.9
 ///     signature — and fails here deterministically.
+/// (g) M2.6 QUICK-LOOK ANCHORING (the "spawns from the top of the window"
+///     report) — the popover's traced global rect must sit NEXT TO the
+///     traced anchor rect (the 2×2 at the clicked node): near midX, and the
+///     vertical gap no more than the popover chrome + arrow. The convicted
+///     build anchored the popover to a full-canvas rect and parked it at
+///     the window top, far from a mid-graph node — this convicts that
+///     signature deterministically.
 final class AglogUITests: XCTestCase {
     /// The app's server + auth facts (see the aglog-apple-client skill).
     private static let baseURL = "http://127.0.0.1:8787"
@@ -338,6 +345,11 @@ final class AglogUITests: XCTestCase {
         let docked = app.descendants(matching: .any)["inspector.panel"]
         XCTAssertFalse(docked.exists, "a mere click must not auto-present the docked inspector")
 
+        // GEOMETRY GATE (g): the popover must spawn AT the clicked node —
+        // read from this run's evidence-trace frame lines exactly the way
+        // the pan gates read `drag_pan`.
+        try assertQuickLookPopoverAdjacentToAnchor()
+
         // Escalate: the popover's ONE navigation affordance.
         let escalate = app.buttons["quicklook.openInInspector"]
         XCTAssertTrue(escalate.waitForExistence(timeout: 5), "the escalate affordance must exist")
@@ -600,6 +612,55 @@ final class AglogUITests: XCTestCase {
         guard let range = line.range(of: "\(key)=") else { return nil }
         let rest = line[range.upperBound...]
         return rest.prefix { !$0.isWhitespace }.description
+    }
+
+    // MARK: - M2.6 quick-look anchoring gate (g)
+
+    /// The popover's rect must sit NEXT TO the anchor's rect (the 2×2 at
+    /// the clicked node): near midX, and the vertical gap no more than the
+    /// popover chrome + arrow (~30pt). The top-of-window signature (popover
+    /// far above a mid-graph node) fails the gap assert deterministically.
+    private func assertQuickLookPopoverAdjacentToAnchor() throws {
+        let anchor = try pollLastTracedFrame(id: "quicklook.anchor")
+        let popover = try pollLastTracedFrame(id: "quicklook.popover")
+        XCTAssertLessThan(
+            abs(popover.midX - anchor.midX), popover.width * 0.75 + 24,
+            "popover must spawn horizontally at the node "
+                + "(anchor=\(anchor), popover=\(popover))"
+        )
+        let gap = max(anchor.minY - popover.maxY, popover.minY - anchor.maxY, 0)
+        XCTAssertLessThan(
+            gap, 40,
+            "popover must touch the node with its arrow, not the window top "
+                + "(anchor=\(anchor), popover=\(popover))"
+        )
+    }
+
+    /// The LAST `ev=frame id=<id>` rect in the evidence trace, polling until
+    /// it appears (the popover content's onAppear writes it as the popover
+    /// materializes). Reverse-searched rather than seq-filtered: the app's
+    /// per-process seq RESTARTS at launch, so against the shared
+    /// append-only log the newest lines are simply the last ones.
+    private func pollLastTracedFrame(id: String, timeout: TimeInterval = 5) throws -> CGRect {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let text = try? String(contentsOf: traceURL, encoding: .utf8) {
+                let rect = text.split(separator: "\n")
+                    .filter { $0.contains("ev=frame id=\(id) ") }
+                    .last
+                    .flatMap { line -> CGRect? in
+                        guard let raw = field("rect", in: String(line)) else { return nil }
+                        let numbers = raw.split(whereSeparator: { ",()=xywh".contains($0) })
+                            .compactMap { Double($0) }
+                        guard numbers.count >= 4 else { return nil }
+                        return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+                    }
+                if let rect { return rect }
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        struct MissingTracedFrame: Error { let id: String }
+        throw MissingTracedFrame(id: id)
     }
 
     /// The pan component of a `before=(scale=…,pan=(w=…,h=…))` trace value.

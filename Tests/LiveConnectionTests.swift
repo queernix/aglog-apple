@@ -622,8 +622,21 @@ struct LiveConnectionTests {
             }
             #expect(url == destination)
             let written = try Data(contentsOf: destination)
-            #expect(written == servedBytes, "the exported file must carry the server bytes VERBATIM")
-            evidence["Export (FR-10)"] = "bytes=\(written.count) filename=\(suggestedNames.first ?? "?")"
+            // VERBATIM modulo the renderer's generated-timestamp segment: the
+            // export performs its own /workstream fetch, and the renderer stamps
+            // `generated` at SECOND granularity — two fetches crossing a second
+            // boundary differ in that one segment with fully correct code. The
+            // served-vs-CLI comparison above normalizes the same delta; the
+            // byte-verbatim guarantee holds for everything the server controls.
+            if written == servedBytes {
+                evidence["Export (FR-10)"] = "bytes=\(written.count) filename=\(suggestedNames.first ?? "?") (byte-identical, same generation second)"
+            } else {
+                let normalizedWritten = try Self.normalizeRenderDeltas(written)
+                let normalizedServed = try Self.normalizeRenderDeltas(servedBytes)
+                #expect(normalizedWritten == normalizedServed,
+                        "the exported file must carry the server bytes VERBATIM (modulo the renderer's generated-timestamp segment)")
+                evidence["Export (FR-10)"] = "bytes=\(written.count) filename=\(suggestedNames.first ?? "?") identical modulo the generation second"
+            }
 
             try? FileManager.default.removeItem(at: destination)
 

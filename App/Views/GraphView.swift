@@ -471,19 +471,55 @@ struct GraphView: View {
     /// the described node folds into a collapsed group (no position), the
     /// popover's presentation condition collapses with it. Pan/zoom move the
     /// anchor and the popover follows.
+    ///
+    /// THE FIX (the "spawns from the top of the window" report): `.popover`
+    /// attaches to the 2×2 anchor view, `.position` LAST. `.position` fills
+    /// the proposed space (the whole canvas overlay) with its child centered
+    /// at the point — so applying it BEFORE `.popover` handed the popover a
+    /// full-canvas anchor rect, and macOS parked the popover at the top of
+    /// that rect (the top of the window). With `.popover` on the 2×2 view
+    /// itself and `.position` moving it, the arrow points at the node with
+    /// edge-aware flipping, and pan/zoom drag the popover along.
     @ViewBuilder
     private var quickLookAnchor: some View {
         if let nodeID = model.quickLookID,
            let anchorID = model.quickLookAnchorID,
            let position = model.position(of: anchorID) {
+            let anchorPoint = QuickLookAnchor.point(layoutPosition: position, viewport: model.viewport)
             Color.clear
-                .frame(width: 2, height: 2)
-                .position(model.viewport.toView(position))
+                .frame(width: QuickLookAnchor.size.width, height: QuickLookAnchor.size.height)
+                // The anchor's on-screen rect = the node's screen position
+                // (the evidence half of the adjacency grep).
+                .modifier(TraceFrame(id: "quicklook.anchor"))
                 .popover(isPresented: quickLookPresented) {
                     QuickLookPopover(model: model, nodeID: nodeID)
                 }
+                .position(anchorPoint)
                 .accessibilityHidden(true)
+                .onAppear {
+                    traceQuickLookAnchor(nodeID: anchorID, layout: position, anchor: anchorPoint)
+                }
+                // Re-targeting a live popover (clicking another node) does
+                // not re-materialize the anchor view — log the re-anchor too.
+                .onChange(of: anchorID) { _, _ in
+                    traceQuickLookAnchor(nodeID: anchorID, layout: position, anchor: anchorPoint)
+                }
         }
+    }
+
+    /// One trace event per quick-look presentation/re-target: the node id,
+    /// its layout position, the canvas-local anchor point, and the viewport
+    /// connecting them. With the `quicklook.anchor`/`quicklook.popover`
+    /// frame lines this makes the node's screen position and the popover's
+    /// distance from it derivable from ONE grep.
+    private func traceQuickLookAnchor(nodeID: String, layout: CGPoint, anchor: CGPoint) {
+        AglogTrace.event(
+            "quicklook_anchor",
+            "node=\(nodeID)",
+            "layout=\(AglogTrace.pt(layout))",
+            "anchor=\(AglogTrace.pt(anchor))",
+            "vp=\(AglogTrace.vp(model.viewport))"
+        )
     }
 
     private var quickLookPresented: Binding<Bool> {
@@ -802,27 +838,8 @@ struct GraphView: View {
         }
     }
 
-    /// Frame-only trace tag (no accessibility identifier): reports the tagged
-    /// region's global frame to the evidence trace on every change. The
-    /// canvas carries this (M2.9) so the inspector-toggle before/after in the
-    /// trace shows the CONTENT narrowing — the acceptance signature the
-    /// user's one-line grep verifies (canvas shrinks ~270, toolbar items
-    /// shift left, panel x constant).
-    private struct TraceFrame: ViewModifier {
-        let id: String
-        func body(content: Content) -> some View {
-            content
-                .background(
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear { AglogTrace.frame(id, geo.frame(in: .global)) }
-                            .onChange(of: geo.frame(in: .global)) { _, rect in
-                                AglogTrace.frame(id, rect)
-                            }
-                    }
-                )
-        }
-    }
+    /// Frame-only trace tags now live in `App/Support/TraceFrame.swift`
+    /// (shared with the quick-look anchor/popover evidence pair).
 
     private var timeWindowPicker: some View {
         Picker("Time window", selection: timeWindowBinding) {

@@ -41,11 +41,17 @@ import CoreGraphics
 ///                         line ever rides a grouping epoch
 /// - `frame`            — a tagged region's global frame, deduplicated per
 ///                        id (only CHANGES land): `toolbar.*` items,
-///                        `graph.canvas`, `content.detail`, and
-///                        `inspector.panel` — the full before/after set the
-///                        inspector-toggle acceptance grep reads (canvas
-///                        shrinks ~270, toolbar items shift left, panel x
-///                        constant)
+///                        `graph.canvas`, `content.detail`, `inspector.panel`,
+///                        and the M2.6 quick-look pair `quicklook.anchor`
+///                        (the popover's 2×2 at the node — the node's
+///                        on-screen rect) + `quicklook.popover` (the popover
+///                        content's global rect) — the adjacency grep: the
+///                        popover spawns AT the node, never from the top of
+///                        the window
+/// - `quicklook_anchor` — one per quick-look presentation/re-target: node
+///                        id, layout position, canvas-local anchor point, and
+///                        the viewport connecting them — the node's screen
+///                        position is derivable from this + the frames
 /// - `inspector_toggle`  — the toggle moment, with window/content geometry
 ///
 /// The debug-only variant writes; the release variant compiles to no-ops so

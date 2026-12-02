@@ -28,6 +28,11 @@ struct QuickLookPopover: View {
         }
         .padding(16)
         .frame(minWidth: 240, idealWidth: 260, alignment: .leading)
+        // The evidence pair's other half: the popover content's global rect
+        // (QuickLookPopover lives in the popover's own window, so this is
+        // its ON-SCREEN position) — grep against `quicklook.anchor` to see
+        // the popover spawn AT the node, not from the top of the window.
+        .modifier(TraceFrame(id: "quicklook.popover"))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("quicklook.popover")
     }
