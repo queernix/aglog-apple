@@ -571,11 +571,15 @@ final class AglogUITests: XCTestCase {
         if !inspector.exists { toggle.click() }
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
-        // USER-CATCH gate (2026-12-02): the pop-out item exists ONLY while
-        // the inspector is presented — PRESENT here, ABSENT after the
-        // close below, PRESENT again after the reopen. It is the item that
-        // claims the inspector's toolbar section, so its presence in the
-        // OPEN state is also the section-claim guarantee (M2.10).
+        // FALSIFICATION-STATE gate (2026-12-02 experiment): the pop-out
+        // item is declared UNCONDITIONALLY, so it must be PRESENT in BOTH
+        // states — here (open), after the close below, and after the
+        // reopen. It is the item that claims the inspector's toolbar
+        // section; with it permanently declared the section is permanently
+        // claimed and nothing structurally flips on toggle (the
+        // hypothesis under test). If the hypothesis holds and a
+        // follow-up pass re-hides the closed-state affordance, this gate
+        // gets its d91cd95 absence assertion back.
         let popout = app.buttons["inspector.toolbar.popout"]
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
@@ -601,9 +605,14 @@ final class AglogUITests: XCTestCase {
         let beforeClose = currentTraceSequence()
         toggle.click()
         XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
+        // FALSIFICATION STATE (2026-12-02 experiment): the item is now
+        // unconditional, so it must SURVIVE the close — the section stays
+        // claimed with the panel dismissed. The d91cd95 absence assertion
+        // returns if the hypothesis holds and a follow-up pass re-hides
+        // the closed-state affordance.
         XCTAssertTrue(
-            popout.waitForNonExistence(timeout: 10),
-            "the pop-out item must vanish from the closed-state main toolbar"
+            popout.waitForExistence(timeout: 10),
+            "falsification state: the unconditional pop-out item must remain in the closed-state toolbar"
         )
         try waitForTraceSettle()
         try assertToolbarSlide(since: beforeClose, direction: .right)

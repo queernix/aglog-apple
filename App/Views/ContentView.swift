@@ -208,27 +208,41 @@ struct ContentView: View {
                 // visible while the study surface is on screen ("if it
                 // isn't obvious, it isn't there").
                 //
-                // USER-CATCH (2026-12-02, the M2.10 trace review): the
-                // item is declared ONLY while the inspector is presented
-                // — it never appears in the closed-state main toolbar.
-                // Why this is mechanically safe against the section rule:
-                // the claim is state-shaped, not view-shaped. PRESENTED
-                // = the item exists in the inspector's builder = the
-                // section materializes in the SAME `inspectorPresented`
-                // transaction the panel slides in, so the main items
-                // reflow left of the panel exactly as before (the M2.10
-                // signature holds where it matters). CLOSED = no panel on
-                // screen, hence no trailing items to protect — a section
-                // (or its absence) is invisible without the panel, and
-                // the main items correctly use the full window width.
-                // The frame probe below mounts WITH the item, so
-                // `inspector.toolbar.popout` trace events exist ONLY in
-                // the open state — that's the toggle grep.
+                // FALSIFICATION EXPERIMENT (2026-12-02, post-d91cd95):
+                // the item is declared UNCONDITIONALLY — reverting the
+                // d91cd95 conditional (`if inspectorPresented`), which
+                // made the item STRUCTURAL in the toggle: structural
+                // insertion/removal is un-animated, and the user's ms
+                // trace (taken on the conditional construction) shows
+                // the close direction snapping the ENTIRE toolbar to
+                // final positions in 4-6ms while the panel animates
+                // ~220ms separately — while the open direction, which
+                // animates the toolbar, differs only in what structurally
+                // materializes vs dematerializes. ONE variable under
+                // test: with the item permanently declared, the section
+                // is permanently claimed and NOTHING structurally flips
+                // on toggle. If both directions then animate, the
+                // conditional's structural dematerialization caused the
+                // snap (hypothesis holds; the follow-up pass then solves
+                // the closed-state visibility WITHOUT structural flips —
+                // e.g. a content-swapped affordance or opacity treatment
+                // that keeps the section claimed). If the close-direction
+                // snap persists, the `.inspector` machinery itself is
+                // convicted and Construction B (NSSplitViewController)
+                // proceeds.
+                //
+                // KNOWN, ACCEPTED cosmetic consequence (the d91cd95
+                // catch, re-disclosed): macOS 26 keeps dismissed
+                // inspector-builder toolbar content mounted in the main
+                // toolbar, so the pop-out button again renders in the
+                // CLOSED state's toolbar — this experiment intentionally
+                // accepts that; one variable at a time. The frame probe
+                // below now emits in BOTH states, so
+                // `inspector.toolbar.popout` trace events exist closed
+                // too; the user's toggle grep reads them either way.
                 .toolbar {
-                    if graphModel.inspectorPresented {
-                        ToolbarItem {
-                            inspectorPopoutButton
-                        }
+                    ToolbarItem {
+                        inspectorPopoutButton
                     }
                 }
                 // M2.8 evidence: the inspector panel's global frame (the
@@ -263,23 +277,27 @@ struct ContentView: View {
         // view"), and the pop-out action — REAL content of the inspector
         // surface — is declared in the inspector's own builder, which is
         // what materializes the inspector's toolbar SECTION. The one
-        // developer seam — the CONDITIONAL on the item — is REQUIRED by
-        // the platform's own closed-state behavior, measured in this repo:
-        // pre-d91cd95 the item was declared UNCONDITIONALLY (Apple's own
-        // WWDC23-10161 sample shape) and it RENDERED IN THE CLOSED-STATE
-        // MAIN TOOLBAR (macOS 26 keeps dismissed inspector-builder toolbar
-        // content mounted in the main toolbar; the sibling construction
-        // is documented the same way: "the toolbar button appears in the
-        // inspector when visible, while it seems as part of the main
-        // toolbar when the inspector is hidden"). The 2026-12-02 user catch
-        // (d91cd95) convicted that closed-state item, and NO platform API
-        // suppresses builder content while dismissed (no `.inspector`
-        // ToolbarPlacement case; toolbarVisibility(_:for:) has no
-        // inspector section placement) — so the conditional is the minimal
-        // honest expression of "this action exists only while its surface
-        // is on screen", and the section claim stays STATE-shaped: the
-        // panel and its section derive from the SAME Bool, so no state
-        // exists where the panel shows unclaimed.
+        // developer seam — the CONDITIONAL d91cd95 added to the item —
+        // stands convicted by the ANIMATION evidence, not by the
+        // visibility catch it fixed: the user's ms trace (taken on the
+        // conditional construction) shows the close direction snapping
+        // the toolbar in 4-6ms while the panel animates ~220ms
+        // separately, while the open direction — which structurally
+        // MATERIALIZES the item — animates the toolbar reflow
+        // (interleaved frames). Structural insertion/removal is
+        // un-animated; dematerializing the item on close is the one
+        // asymmetry between the directions. The FALSIFICATION
+        // EXPERIMENT (this change) removes it: the item is unconditional
+        // again, the section permanently claimed, nothing structurally
+        // flips on toggle. The d91cd95 visibility conviction still stands
+        // as a fact (macOS 26 keeps dismissed builder content mounted in
+        // the main toolbar; no `.inspector` ToolbarPlacement case;
+        // toolbarVisibility(_:for:) has no inspector section placement)
+        // — the pop-out item WILL render in the closed-state toolbar
+        // again, accepted for this pass; if the hypothesis holds, the
+        // follow-up hides that affordance WITHOUT structural flips, and
+        // if the snap persists instead, the machinery is convicted and
+        // Construction B (NSSplitViewController) proceeds.
         //
         // Docs findings (the native transaction model): the inspector is
         // a structural presentation whose slide, the toolbar SECTION the
@@ -336,9 +354,12 @@ struct ContentView: View {
     /// content declared in the inspector's view builder lands in "the
     /// section of the toolbar above the inspector" — without it the split
     /// view's toolbar spans the window and the panel covers its trailing
-    /// items, the 5th-report conviction). Declared ONLY while the
-    /// inspector is presented (the 2026-12-02 user catch: no pop-out item
-    /// in the closed-state main toolbar). The payload is the Tier-3
+    /// items, the 5th-report conviction). Declared UNCONDITIONALLY for
+    /// the 2026-12-02 falsification experiment (the d91cd95 conditional
+    /// made the item structural in the toggle; permanently declared, the
+    /// section stays claimed and nothing structurally flips on toggle —
+    /// accepted cost: the pop-out renders in the closed-state main
+    /// toolbar until the follow-up pass). The payload is the Tier-3
     /// escalation, surfacing the pop-out panel with a visible control for
     /// the first time (previously View-menu/context-menu only — the
     /// mouse-first rule: "if it isn't obvious, it isn't there"), driving
