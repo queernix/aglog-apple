@@ -441,6 +441,64 @@ final class AglogUITests: XCTestCase {
         XCTAssertTrue(knowledgeList.waitForExistence(timeout: 15), "the knowledge list must render")
     }
 
+    // MARK: - M3.1: the sidebar destination rows switch the content area
+
+    /// THE DEAD-ROWS GATE (user-reported 2026-12-02: "everything in the
+    /// left sidebar except for the projects category currently doesn't do
+    /// anything"). Every destination row — Graph, Timeline, Knowledge, and
+    /// the Review placeholder — must switch the content area on click.
+    /// The M2 construction (tagged Labels in a selection-bound sidebar
+    /// List) was never live-verified; this is the machine's eyes over the
+    /// explicit-action row fix. The destination rows are clicked in the
+    /// order a user wanders: Timeline → Knowledge → Review → back to
+    /// Graph (the one-action-way-back rule). Each content surface is
+    /// identified by its root accessibilityIdentifier; the row click must
+    /// also produce a `destination_change` line in the trace (the grep is
+    /// on the manual-verification list).
+    func testSidebarDestinationRowsSwitchContent() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+
+        // Timeline: the row click must mount the real M3 view.
+        let timelineRow = app.descendants(matching: .any)["sidebar.destination.timeline"]
+        XCTAssertTrue(timelineRow.waitForExistence(timeout: 10), "the Timeline sidebar row must exist")
+        timelineRow.click()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["timeline.view"].waitForExistence(timeout: 10),
+            "clicking the Timeline row must switch the content area to the timeline"
+        )
+
+        // Knowledge: the row click must mount the knowledge view.
+        let knowledgeRow = app.descendants(matching: .any)["sidebar.destination.knowledge"]
+        XCTAssertTrue(knowledgeRow.waitForExistence(timeout: 10), "the Knowledge sidebar row must exist")
+        knowledgeRow.click()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["knowledge.view"].waitForExistence(timeout: 10),
+            "clicking the Knowledge row must switch the content area to the knowledge view"
+        )
+
+        // Review: the honest in-development placeholder renders — never a
+        // blank canvas (spec §6.3, the plan's M3 note).
+        let reviewRow = app.descendants(matching: .any)["sidebar.destination.review"]
+        XCTAssertTrue(reviewRow.waitForExistence(timeout: 10), "the Review sidebar row must exist")
+        reviewRow.click()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["review.placeholder"].waitForExistence(timeout: 10),
+            "clicking the Review row must render the in-development placeholder"
+        )
+
+        // Graph: the way back — the canvas returns.
+        let graphRow = app.descendants(matching: .any)["sidebar.destination.graph"]
+        XCTAssertTrue(graphRow.waitForExistence(timeout: 10), "the Graph sidebar row must exist")
+        graphRow.click()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["graph.canvas"].waitForExistence(timeout: 10),
+            "clicking the Graph row must return the content area to the graph canvas"
+        )
+    }
+
     /// FR-10 menu gating: File > Export Workstream… exists, owns ⌘E, and
     /// DISABLES honestly with no project selected (visible-but-greyed, never
     /// vanishing), enabling once a project is active.

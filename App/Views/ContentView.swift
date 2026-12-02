@@ -122,6 +122,20 @@ struct ContentView: View {
                 Task { await libraryModel.loadProjects() }
             }
         }
+        .onChange(of: destination) { old, new in
+            // M3.1 LOCALIZATION INSTRUMENT (the dead-sidebar-rows report):
+            // one line per ACTUAL binding change, naming the source the
+            // mutation came through implicitly (sidebar row buttons and the
+            // Knowledge view's cross-links both land here — the trace's
+            // sibling-path role). A row click that produces NO line means
+            // the click never reached the binding; a line with no content
+            // switch would mean the detail `switch` failed to render.
+            AglogTrace.event(
+                "destination_change",
+                "old=\(old?.rawValue ?? "nil")",
+                "new=\(new?.rawValue ?? "nil")"
+            )
+        }
         .onChange(of: libraryModel.selectedProjectID) { _, projectID in
             // FR-1: selecting a project re-queries the GRAPH (the timeline
             // refetch lives in LibraryModel.selectProject itself).

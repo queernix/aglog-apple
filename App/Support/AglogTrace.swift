@@ -53,6 +53,11 @@ import CoreGraphics
 ///                        the viewport connecting them — the node's screen
 ///                        position is derivable from this + the frames
 /// - `inspector_toggle`  — the toggle moment, with window/content geometry
+/// - `destination_change` — one per sidebar destination switch: the old/new
+///                        destination (`old=graph new=timeline`; the
+///                        localization instrument for the dead-rows report:
+///                        a row click with no line = the click never
+///                        reached the selection binding)
 ///
 /// The debug-only variant writes; the release variant compiles to no-ops so
 /// call sites need no `#if DEBUG` guards of their own.
