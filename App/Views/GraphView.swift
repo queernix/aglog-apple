@@ -8,8 +8,9 @@ import SwiftUI
 ///
 /// Rendering notes (spec §6.1/NFR-1): the canvas is the CONTENT layer — no custom
 /// backgrounds, no `glassEffect`, system materials and semantic colors only.
-/// Labels use level-of-detail (hidden below a zoom threshold) per the NFR-1
-/// progressive-rendering allowance. All interactive elements carry labels (NFR-4d).
+/// Labels are decluttered via `LabelPolicy` (priority + landmark nodes always
+/// labeled, progressive collision-aware reveal with zoom — NFR-1 LOD). All
+/// interactive elements carry labels (NFR-4d).
 struct GraphView: View {
     @Environment(AppModel.self) private var appModel
 
@@ -28,8 +29,6 @@ struct GraphView: View {
 
     private static let minimumScale: CGFloat = 0.05
     private static let maximumScale: CGFloat = 8
-    /// Labels render only at or above this zoom (NFR-1 LOD).
-    private static let labelZoomThreshold: CGFloat = 0.5
     private static let baseNodeRadius: CGFloat = 8
 
     var body: some View {
@@ -200,17 +199,31 @@ struct GraphView: View {
                 }
             }
 
-            // Labels last, level-of-detail gated (NFR-1).
-            if scale >= Self.labelZoomThreshold {
-                for node in model.visibleNodes {
-                    guard let position = positions[node.id] else { continue }
-                    let center = toViewSpace(position)
-                    let dimmed = matchedIDs.map { !$0.contains(node.id) } ?? false
-                    let text = Text(node.label)
-                        .font(.caption)
-                        .foregroundStyle(dimmed ? Color.secondary.opacity(0.3) : Color.secondary)
-                    context.draw(text, at: CGPoint(x: center.x, y: center.y + nodeRadius + 9))
-                }
+            // Labels last, decluttered (FR-4 + NFR-1 LOD): priority nodes
+            // (selected/hovered/search-matched) and landmark hubs are always
+            // labeled; the rest appear progressively as the user zooms, with
+            // collision-aware hiding in between (LabelPolicy, unit-tested).
+            var priorityIDs = Set<String>()
+            if let selected = selection { priorityIDs.insert(selected) }
+            if let hovered = hoveredNodeID { priorityIDs.insert(hovered) }
+            if let matched = matchedIDs { priorityIDs.formUnion(matched) }
+            let visible = model.visibleNodes
+            let labelIDs = LabelPolicy.visibleIDs(.init(
+                scale: scale,
+                nodeIDs: visible.map(\.id),
+                labels: Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0.label) }),
+                positions: positions,
+                priorityIDs: priorityIDs,
+                landmarkIDs: Self.landmarkIDs(links: model.visibleLinks)
+            ))
+            for node in visible where labelIDs.contains(node.id) {
+                guard let position = positions[node.id] else { continue }
+                let center = toViewSpace(position)
+                let dimmed = matchedIDs.map { !$0.contains(node.id) } ?? false
+                let text = Text(node.label)
+                    .font(.caption)
+                    .foregroundStyle(dimmed ? Color.secondary.opacity(0.3) : Color.secondary)
+                context.draw(text, at: CGPoint(x: center.x, y: center.y + nodeRadius + 9))
             }
         }
         .contentShape(Rectangle())
@@ -360,6 +373,23 @@ struct GraphView: View {
     /// Node radius in view points: scales with zoom, clamped for legibility.
     private static func nodeRadius(at scale: CGFloat) -> CGFloat {
         min(max(baseNodeRadius * scale, 3), 18)
+    }
+
+    /// Label landmarks: up to 16 highest-degree visible nodes (the mega-hubs on
+    /// the real graph) stay labeled even zoomed out — they are what you orient
+    /// by on a hub-heavy graph. Deterministic (degree desc, id asc).
+    private static func landmarkIDs(links: [GraphLink]) -> Set<String> {
+        var degree: [String: Int] = [:]
+        for link in links {
+            degree[link.source, default: 0] += 1
+            degree[link.target, default: 0] += 1
+        }
+        return Set(
+            degree.filter { $0.value >= 12 }
+                .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+                .prefix(16)
+                .map(\.key)
+        )
     }
 
     // MARK: - Zoom & fit
