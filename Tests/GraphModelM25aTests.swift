@@ -14,11 +14,20 @@ struct GraphModelM25aTests {
     @MainActor
     final class StubGraphService: AglogServicing {
         var graphResult: Result<GraphPayload, Error>
+        /// M2.6: the cluster endpoint's configurable result (the vendored
+        /// fixture assignments by default — they pin the graph.json corpus).
+        var clusterResult: Result<ClusterResponse, Error>
 
-        init(graphResult: Result<GraphPayload, Error> = .success(try! Fixtures.decode(
-            GraphPayload.self, from: "graph.json"
-        ))) {
+        init(
+            graphResult: Result<GraphPayload, Error> = .success(try! Fixtures.decode(
+                GraphPayload.self, from: "graph.json"
+            )),
+            clusterResult: Result<ClusterResponse, Error> = .success(try! Fixtures.decode(
+                ClusterResponse.self, from: "cluster.json"
+            ))
+        ) {
             self.graphResult = graphResult
+            self.clusterResult = clusterResult
         }
 
         func meta() async throws -> Meta {
@@ -47,6 +56,10 @@ struct GraphModelM25aTests {
 
         func review(days: Int?) async throws -> ReviewReport {
             try Fixtures.decode(ReviewReport.self, from: "review.json")
+        }
+
+        func cluster(k: Int?) async throws -> ClusterResponse {
+            try clusterResult.get()
         }
 
         func link(_ request: LinkRequest) async throws -> LinkResponse {
@@ -85,13 +98,9 @@ struct GraphModelM25aTests {
         #expect(model.displayLinks.count == 23)
     }
 
-    @Test func semanticGroupingIsRefused() async {
-        let model = makeModel()
-        await model.load()
-        await model.setGrouping(.semantic)
-        #expect(model.aggregation.mode == .none, "semantic stays reserved until M2.5b")
-        #expect(model.displayNodes.count == 14)
-    }
+    // M2.6: the semantic-mode tests moved to GraphModelM26Tests — the mode
+    // is ENABLED now (server /cluster is live, spec §3.2); the old
+    // "semantic is refused" pin described the M2.5a reservation contract.
 
     @Test func explodingAGroupRevealsMembersAroundIt() async throws {
         let model = makeModel()

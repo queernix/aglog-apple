@@ -8,20 +8,28 @@ struct AglogApp: App {
     @State private var appModel: AppModel
     /// The graph scene's model (M2.7 hoist): created here so `.commands` can
     /// drive the SAME model paths as the window toolbar and the on-canvas
-    /// controls — one source of truth, no parallel state. ContentView receives
-    /// it via the environment; selection/viewport/inspector-presentation live
-    /// in it, so menu items and toolbar buttons mutate identical state.
+    /// controls — one source of truth, no parallel state. M2.6 adds the
+    /// semantic-k persistence wiring (AppConfig).
     @State private var graphModel: GraphModel
+    /// The inspector model (M2.6 hoist): created HERE so the docked column
+    /// and the Tier-3 pop-out panel — two windows, ONE selection, ONE
+    /// drill-down stack — share the same instance.
+    @State private var inspectorModel: InspectorModel
 
     init() {
         let config = AppConfig()
         let model = AppModel(config: config)
         _appModel = State(initialValue: model)
-        _graphModel = State(initialValue: GraphModel(service: { model.service }))
+        _graphModel = State(initialValue: GraphModel(
+            service: { model.service },
+            semanticK: config.semanticK,
+            persistSemanticK: { config.semanticK = $0 }
+        ))
+        _inspectorModel = State(initialValue: InspectorModel(service: { model.service }))
         // M2.8 evidence pass: the FIRST line of every log session identifies
         // the binary that produced it — no stale-bundle ambiguity ever again.
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        AglogTrace.event("launch", "version=\(version)", "pass=M2.8-evidence")
+        AglogTrace.event("launch", "version=\(version)", "pass=M2.6-inspector-tiers")
     }
 
     var body: some Scene {
@@ -29,14 +37,49 @@ struct AglogApp: App {
             ContentView()
                 .environment(appModel)
                 .environment(graphModel)
+                .environment(inspectorModel)
         }
         .commands {
             AglogCommands(model: graphModel)
         }
+        // M2.6 Tier 3 — the pop-out inspector panel (plan Task 21 Step 2c):
+        // a utility-style window studying the SAME selection as the docked
+        // column (`openWindow(id:)` focuses an existing panel instead of
+        // stacking duplicates). The content is the SAME reusable
+        // `InspectorView` component over the SAME shared `InspectorModel` —
+        // two presentations of one truth. Opening the panel hides the docked
+        // column (HIG panel: "typically appears only when people need it" —
+        // keeping both would duplicate the same study surface); closing the
+        // panel does not auto re-dock — Toggle Inspector (⌥⌘I) is the
+        // one-action way back.
+        WindowGroup("Inspector", id: "inspector-panel") {
+            InspectorPanelView()
+                .environment(appModel)
+                .environment(graphModel)
+                .environment(inspectorModel)
+        }
+        .defaultSize(width: 340, height: 520)
         Settings {
             SettingsView()
                 .environment(appModel)
         }
+    }
+}
+
+/// The Tier-3 panel's root: the shared inspector component, marking its
+/// window's presence on the graph model so escalations route correctly
+/// (dock vs panel) and the "Show Inspector as Panel" state stays honest.
+private struct InspectorPanelView: View {
+    @Environment(GraphModel.self) private var graphModel
+    @Environment(InspectorModel.self) private var inspectorModel
+
+    var body: some View {
+        @Bindable var model = graphModel
+        InspectorView(model: inspectorModel, rootID: model.selection)
+            .frame(minWidth: 280, idealWidth: 340, minHeight: 320)
+            .accessibilityIdentifier("inspector.popout")
+            .onAppear { graphModel.setInspectorPanelVisible(true) }
+            .onDisappear { graphModel.setInspectorPanelVisible(false) }
     }
 }
 
@@ -50,6 +93,10 @@ struct AglogApp: App {
 /// Inspector are always available. The App menu keeps the standard items —
 /// SwiftUI provides Settings ⌘, (the Settings scene) and Quit ⌘Q; About
 /// presents the standard panel.
+///
+/// M2.6 additions: "Show Inspector as Panel" (Tier 3) and the Semantic
+/// slot + k control in the Group By submenu — the same paths the toolbar
+/// and context menus drive.
 private struct AglogCommands: Commands {
     let model: GraphModel
 
@@ -91,6 +138,12 @@ private struct AglogCommands: Commands {
                 model.inspectorPresented.toggle()
             }
             .keyboardShortcut("i", modifiers: [.command, .option])
+            // Tier 3 (M2.6): the pop-out panel — the View-menu path the
+            // node context menu's "Inspect in Panel" shares.
+            Button("Show Inspector as Panel") {
+                model.showInspectorPanel()
+            }
+            .disabled(!hasPayload)
 
             Divider()
 
@@ -106,13 +159,24 @@ private struct AglogCommands: Commands {
             }
             .disabled(!hasPayload)
 
-            // Checkmark state mirrors the current mode via the Picker.
+            // Checkmark state mirrors the current mode via the Picker; M2.6
+            // enables the server-backed Semantic slot + the k control (the
+            // same submenu the toolbar's Group-by menu shows).
             Menu("Group By") {
                 Picker("Group By", selection: groupingBinding) {
                     Text("None").tag(GroupByMode.none)
                     Text("Project").tag(GroupByMode.project)
                     Text("Session").tag(GroupByMode.session)
                     Text("Kind").tag(GroupByMode.kind)
+                    Text("Semantic").tag(GroupByMode.semantic)
+                }
+                Divider()
+                Picker("Semantic k", selection: semanticKBinding) {
+                    Text("Default").tag(0)
+                    Text("2").tag(2)
+                    Text("3").tag(3)
+                    Text("5").tag(5)
+                    Text("8").tag(8)
                 }
             }
             .disabled(!hasPayload)
@@ -124,6 +188,14 @@ private struct AglogCommands: Commands {
         Binding(
             get: { model.aggregation.mode },
             set: { mode in Task { await model.setGrouping(mode) } }
+        )
+    }
+
+    /// The SAME k path the toolbar's Group-by menu drives.
+    private var semanticKBinding: Binding<Int> {
+        Binding(
+            get: { model.semanticK },
+            set: { k in Task { await model.setSemanticK(k) } }
         )
     }
 }

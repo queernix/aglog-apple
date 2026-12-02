@@ -18,8 +18,11 @@ enum GraphContextTarget: Equatable, Hashable, Sendable {
 /// mapping over this list.
 struct GraphContextAction: Equatable, Hashable, Sendable, Identifiable {
     enum Kind: Equatable, Hashable, Sendable {
-        /// Select the node — the SAME selection path a click drives (FR-2).
+        /// Select the node and present the study surface — the SAME path the
+        /// popover's "Open in Inspector" escalation drives (M2.6 Tier 2).
         case inspect
+        /// Select the node and open the Tier-3 inspector panel (M2.6).
+        case inspectInPanel
         case copyID
         /// Copy the verbatim `/doc` payload bytes (the FR-21 mechanism the
         /// inspector's Copy JSON uses).
@@ -36,6 +39,8 @@ struct GraphContextAction: Equatable, Hashable, Sendable, Identifiable {
         case setGrouping(GroupByMode)
         case selectAllTypes
         case deselectAllTypes
+        /// Open the Tier-3 pop-out inspector panel (M2.6).
+        case showInspectorPanel
     }
 
     let kind: Kind
@@ -60,6 +65,7 @@ enum GraphContextMenu {
         case .node:
             return [
                 GraphContextAction(kind: .inspect, title: "Inspect", isEnabled: payloadLoaded),
+                GraphContextAction(kind: .inspectInPanel, title: "Inspect in Panel", isEnabled: payloadLoaded),
                 GraphContextAction(kind: .copyID, title: "Copy ID", isEnabled: payloadLoaded),
                 GraphContextAction(kind: .copyJSON, title: "Copy JSON", isEnabled: payloadLoaded),
                 GraphContextAction(kind: .recenterHere, title: "Recenter Here", isEnabled: payloadLoaded),
@@ -78,8 +84,9 @@ enum GraphContextMenu {
             var actions: [GraphContextAction] = [
                 GraphContextAction(kind: .fitToView, title: "Fit to View", isEnabled: payloadLoaded),
                 GraphContextAction(kind: .recenter, title: "Recenter", isEnabled: payloadLoaded),
+                GraphContextAction(kind: .showInspectorPanel, title: "Show Inspector as Panel", isEnabled: payloadLoaded),
             ]
-            for mode in [GroupByMode.none, .project, .session, .kind] {
+            for mode in [GroupByMode.none, .project, .session, .kind, .semantic] {
                 actions.append(GraphContextAction(kind: .setGrouping(mode), title: mode.rawValue, isEnabled: payloadLoaded))
             }
             actions.append(GraphContextAction(kind: .selectAllTypes, title: "Select All Types", isEnabled: payloadLoaded))

@@ -1,9 +1,10 @@
 import CoreGraphics
 import Foundation
 
-/// M2.5a toolbar "Group by" mode. `.semantic` stays in the menu but disabled —
-/// it requires the server-side `/api/v1/cluster` endpoint (M2.5b); this
-/// milestone just reserves the slot.
+/// M2.5a toolbar "Group by" mode. M2.6: `.semantic` is now ENABLED — the
+/// server-side `/api/v1/cluster` endpoint is live (spec §3.2); its
+/// assignments ride `AggregationState.clusterAssignments` (fetched before
+/// the mode switches, so the pure builder stays synchronous).
 enum GroupByMode: String, CaseIterable, Hashable, Sendable {
     case none = "None"
     case project = "Project"
@@ -11,7 +12,10 @@ enum GroupByMode: String, CaseIterable, Hashable, Sendable {
     case kind = "Kind"
     case semantic = "Semantic"
 
-    var isAvailable: Bool { self != .semantic }
+    /// All modes are client-implementable (M2.6). Semantic availability at
+    /// RUNTIME is a fetch concern — `GraphModel` surfaces a friendly inline
+    /// error when the server's vector index is unavailable (spec §3.2).
+    var isAvailable: Bool { true }
 }
 
 extension NodeType {
@@ -47,17 +51,22 @@ struct NodeGroup: Hashable, Sendable {
 /// Group explode/collapse state machine (double-click a super-node ⇄ members).
 struct AggregationState: Hashable, Sendable {
     var mode: GroupByMode = .none
+    /// Semantic-mode cluster assignments (node id → cluster id), fetched from
+    /// `GET /api/v1/cluster` BEFORE the mode switches. Cleared by any
+    /// non-semantic `setMode` (they describe a grouping that no longer exists).
+    private(set) var clusterAssignments: [String: String] = [:]
     private(set) var explodedGroupIDs: Set<String> = []
 
     init(mode: GroupByMode = .none) {
         self.mode = mode
     }
 
-    /// Switch grouping mode; refuses the reserved `.semantic` slot and resets
-    /// explosions (the new grouping derives fresh super-nodes).
-    mutating func setMode(_ mode: GroupByMode) {
-        guard mode.isAvailable else { return }
+    /// Switch grouping mode and reset explosions (the new grouping derives
+    /// fresh super-nodes). `.semantic` carries its freshly fetched
+    /// assignments; every other mode clears them.
+    mutating func setMode(_ mode: GroupByMode, assignments: [String: String] = [:]) {
         self.mode = mode
+        self.clusterAssignments = mode == .semantic ? assignments : [:]
         explodedGroupIDs = []
     }
 
@@ -67,6 +76,14 @@ struct AggregationState: Hashable, Sendable {
 
     mutating func collapse(_ groupID: String) {
         explodedGroupIDs.remove(groupID)
+    }
+
+    /// Refresh the semantic cluster assignments while the mode is ALREADY
+    /// active (a graph re-fetch): explosions survive — the display
+    /// recomputes from the fresh assignments. No-op in other modes.
+    mutating func updateClusterAssignments(_ assignments: [String: String]) {
+        guard mode == .semantic else { return }
+        clusterAssignments = assignments
     }
 
     func isExploded(_ groupID: String) -> Bool {
@@ -94,9 +111,13 @@ struct GraphAggregation: Hashable, Sendable {
     /// - `.session`: activities group by their `session` link; knowledge by
     ///   the session of the activity it was `discovered_in`. Shared resources
     ///   (concepts, artifacts, actors, projects, repositories, the session
-    ///   nodes themselves) stay individual.
+    ///   the session nodes themselves) stay individual.
     /// - `.project`: the same membership via the session→`project` chain.
     /// - `.kind`: every node groups by its type.
+    /// - `.semantic`: server-side `/api/v1/cluster` assignments (spec §3.2) —
+    ///   nodes group by their cluster id; singleton clusters (and unassigned
+    ///   nodes) stay individual. `state.clusterAssignments` must be fetched
+    ///   before the mode switches (GraphModel owns that fetch).
     ///
     /// Exploded groups keep their members as individual render items (their
     /// edges render from the members again); collapsed groups rewire.
@@ -157,31 +178,49 @@ struct GraphAggregation: Hashable, Sendable {
             }
         case .kind:
             for node in nodes { groupKey[node.id] = node.type.rawValue }
-        case .none, .semantic:
+        case .semantic:
+            // Server-side clustering (spec §3.2): `assignments` covers every
+            // `/graph` node id; nodes without an assignment are singletons.
+            for node in nodes {
+                if let cluster = state.clusterAssignments[node.id] {
+                    groupKey[node.id] = cluster
+                }
+            }
+        case .none:
             break
         }
 
         // 2. Super-nodes (id-sorted, member ids sorted — deterministic).
+        //    Semantic mode forms super-nodes only for clusters with ≥ 2
+        //    members: a one-node super-node communicates no grouping (the
+        //    singleton renders as itself — same rule as an unassigned node).
+        let minimumMembers = state.mode == .semantic ? 2 : 1
         let nodesByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
         var members: [String: [String]] = [:]
         for node in nodes {
             guard let key = groupKey[node.id] else { continue }
             members[key, default: []].append(node.id)
         }
-        let groups: [NodeGroup] = members.keys.sorted().map { key in
-            let sorted = members[key]!.sorted()
-            return NodeGroup(
-                id: "\(NodeGroup.idPrefix)\(state.mode.rawValue.lowercased()):\(key)",
-                label: label(key: key, mode: state.mode, memberIDs: sorted, nodesByID: nodesByID),
-                memberIDs: sorted,
-                dominantType: state.mode == .kind
-                    ? (NodeType(rawValue: key) ?? .concept)
-                    : .activity
-            )
-        }
+        let groups: [NodeGroup] = members
+            .filter { $0.value.count >= minimumMembers }
+            .keys.sorted().map { key in
+                let sorted = members[key]!.sorted()
+                return NodeGroup(
+                    id: "\(NodeGroup.idPrefix)\(state.mode.rawValue.lowercased()):\(key)",
+                    label: label(key: key, mode: state.mode, memberIDs: sorted, nodesByID: nodesByID),
+                    memberIDs: sorted,
+                    dominantType: state.mode == .kind
+                        ? (NodeType(rawValue: key) ?? .concept)
+                        : (state.mode == .semantic
+                            ? dominantMemberType(sorted, nodesByID: nodesByID)
+                            : .activity)
+                )
+            }
 
-        // 3. Individuals: ungrouped nodes, payload order.
-        let individualIDs = nodes.filter { groupKey[$0.id] == nil }.map(\.id)
+        // 3. Individuals: nodes not folded into any super-node, payload order.
+        //    (Semantic singletons — clusters of one, or unassigned — land here.)
+        let groupedMemberIDs = Set(groups.flatMap(\.memberIDs))
+        let individualIDs = nodes.filter { !groupedMemberIDs.contains($0.id) }.map(\.id)
 
         // 4. Link rewiring: member endpoints map to their super-node (unless
         //    the group is exploded — then the member renders individually);
@@ -220,6 +259,22 @@ struct GraphAggregation: Hashable, Sendable {
         return id
     }
 
+    /// Semantic mode: the group renders in its dominant member type — the
+    /// most common type among members, ties broken by type name ascending
+    /// (deterministic).
+    private static func dominantMemberType(
+        _ memberIDs: [String],
+        nodesByID: [String: GraphNode]
+    ) -> NodeType {
+        var counts: [NodeType: Int] = [:]
+        for id in memberIDs {
+            if let node = nodesByID[id] { counts[node.type, default: 0] += 1 }
+        }
+        return counts.max { a, b in
+            a.value != b.value ? a.value < b.value : a.key.rawValue > b.key.rawValue
+        }?.key ?? .activity
+    }
+
     /// "session 2026-11-29 — 3 activities · 2 knowledge" style labels; the
     /// title falls back to a short id when the anchor node is filtered out.
     private static func label(
@@ -236,7 +291,9 @@ struct GraphAggregation: Hashable, Sendable {
             title = nodesByID[key]?.label ?? "Project \(shortID(key))"
         case .kind:
             title = (NodeType(rawValue: key) ?? .concept).groupTitle
-        case .none, .semantic:
+        case .semantic:
+            title = "semantic cluster \(key)"
+        case .none:
             title = shortID(key)
         }
         // Kind groups name their members' type already — just the count.
@@ -251,6 +308,9 @@ struct GraphAggregation: Hashable, Sendable {
         }
         if knowledge > 0 {
             summary.append("\(knowledge) knowledge")
+        }
+        if summary.isEmpty {
+            return "\(title) — \(memberIDs.count) nodes"
         }
         return "\(title) — \(summary.joined(separator: " · "))"
     }

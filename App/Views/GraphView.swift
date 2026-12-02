@@ -92,20 +92,23 @@ struct GraphView: View {
         .onChange(of: model.layoutEpoch) {
             fitToContentIfNeeded()
         }
-        .onChange(of: model.groupingEpoch) {
-            // A new grouping is a new picture: re-fit once, then latch again.
-            didAutoFit = false
-            fitToContentIfNeeded()
-        }
+        // NOTE (M2.6, user-directed 2026-12-02): grouping changes NO LONGER
+        // re-fit here — the model's `fillVisibleViewport` transforms the new
+        // layout to cover the visible viewport at the CURRENT zoom and pan,
+        // so `groupingEpoch` is intentionally NOT observed by the view. Fit
+        // to View (⌘0) and the once-per-picture initial fit remain the only
+        // automatic fit paths (the trace's `grouping_epoch` lines carry the
+        // unchanged viewport — no silent `src=fit` between them).
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilitySummary)
         .accessibilityIdentifier("graph.canvas")
         .accessibilityChildren {
             // NFR-4b: every visible node exposed as a button, label = "label, type"
-            // (super-nodes: "label, group").
+            // (super-nodes: "label, group") — driving the SAME Tier-1 click
+            // path as a canvas tap (quick-look + selection).
             ForEach(model.displayNodes, id: \.id) { node in
                 Button("\(node.label), \(node.isSuper ? "group" : node.type.rawValue)") {
-                    select(node.id)
+                    model.presentQuickLook(for: node.id)
                 }
                 .accessibilityAddTraits(.isButton)
             }
@@ -201,6 +204,20 @@ struct GraphView: View {
                     actionTitle: "Retry"
                 ) {
                     Task { await model.retry() }
+                }
+            }
+            // The semantic-mode fetch failure (spec §3.2: the no-vector-stack
+            // 500 `server_error`) surfaces HERE — friendly, inline,
+            // retryable; the graph keeps its previous grouping (never a
+            // crash). Hidden when the full-screen error state already
+            // carries a failure (the one-surface-per-purpose rule).
+            if let groupingError = model.groupingError, !showsFullScreenError {
+                banner(
+                    icon: "square.stack.3d.up",
+                    text: groupingError,
+                    actionTitle: "Retry"
+                ) {
+                    Task { await model.retrySemanticGrouping() }
                 }
             }
         }
@@ -381,6 +398,12 @@ struct GraphView: View {
         .gesture(dragGesture)
         .simultaneousGesture(magnifyGesture)
         .simultaneousGesture(tapGesture)
+        // Tier 1 anchor (M2.6): a transparent 2×2 view positioned at the
+        // quick-looked node's screen location; the native popover attached
+        // to it supplies edge-aware flipping and dismiss-on-outside.
+        .overlay {
+            quickLookAnchor
+        }
         // M2.7: one context menu for the whole canvas — the event wiring
         // records the secondary-click target just before this presents, so
         // the menu content maps node / super-node / canvas affordances.
@@ -404,6 +427,41 @@ struct GraphView: View {
             if let position = model.position(of: node.id) { positions[node.id] = position }
         }
         return positions
+    }
+
+    // MARK: - Tier 1 anchor (M2.6 — the popover's host view)
+
+    /// The popover presents ONLY while its anchor exists at the node's screen
+    /// location — the wiring-side form of the ANCHOR-DIVERGENCE RULE: when
+    /// the described node folds into a collapsed group (no position), the
+    /// popover's presentation condition collapses with it. Pan/zoom move the
+    /// anchor and the popover follows.
+    @ViewBuilder
+    private var quickLookAnchor: some View {
+        if let nodeID = model.quickLookID,
+           let anchorID = model.quickLookAnchorID,
+           let position = model.position(of: anchorID) {
+            Color.clear
+                .frame(width: 2, height: 2)
+                .position(model.viewport.toView(position))
+                .popover(isPresented: quickLookPresented) {
+                    QuickLookPopover(model: model, nodeID: nodeID)
+                }
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var quickLookPresented: Binding<Bool> {
+        let anchored = model.quickLookID != nil
+            && model.quickLookAnchorID.flatMap { model.position(of: $0) } != nil
+        return Binding(
+            get: { anchored },
+            set: { presented in
+                // Native dismiss-on-outside-interaction routes back to the
+                // model so no stale quick-look state survives.
+                if !presented { model.dismissQuickLook() }
+            }
+        )
     }
 
     // MARK: - Gestures (FR-5; pan = the M2.5a 1:1 fix)
@@ -534,12 +592,19 @@ struct GraphView: View {
                         timestamp: Date().timeIntervalSinceReferenceDate
                     )
                     if isDouble, model.isGroupNode(id) {
+                        // The explode is the intent — no quick-look lingers.
+                        model.dismissQuickLook()
                         model.toggleGroup(id)
                     } else {
-                        select(id)
+                        // Tier 1 (M2.6): click = the deliberate quick-look
+                        // (hover owns highlight; the summary's "Open in
+                        // Inspector" is the escalation path). The click
+                        // still drives the shared selection.
+                        model.presentQuickLook(for: id)
                     }
                 } else {
                     model.selection = nil
+                    model.dismissQuickLook()
                 }
             }
     }
@@ -557,10 +622,13 @@ struct GraphView: View {
 
     // MARK: - Auto-fit (once per picture)
 
-    /// Fit the laid-out graph into the canvas once per picture (initial view,
-    /// and again after each grouping-mode change via `groupingEpoch`).
-    /// Latches only when a fit actually applied (retries until the canvas
-    /// has a size).
+    /// Fit the laid-out graph into the canvas once per picture — the INITIAL
+    /// view only. Grouping changes (M2.6, user-directed) never come through
+    /// here anymore: the model fills the visible viewport at the current
+    /// zoom instead (see `GraphModel.fillVisibleViewport`), so this latch
+    /// stays set for the whole session unless a fresh payload arrives with
+    /// no laid-out picture. Latches only when a fit actually applied
+    /// (retries until the canvas has a size).
     private func fitToContentIfNeeded() {
         guard !didAutoFit, !model.displayNodes.isEmpty else { return }
         if model.fitToView() {
@@ -713,28 +781,51 @@ struct GraphView: View {
         .disabled(!model.hasPayload)
     }
 
-    /// Group by: None / Project / Session / Kind, plus the reserved Semantic
-    /// slot rendered disabled with a tooltip (server clustering lands in M2.5b).
+    /// Group by: None / Project / Session / Kind / Semantic (M2.6 enables
+    /// the server-backed semantic mode — spec §3.2 `GET /api/v1/cluster`),
+    /// plus the k submenu (Default / 2 / 3 / 5 / 8 — a submenu with
+    /// checkmarks, the macOS idiom for a small discrete setting). Semantic
+    /// fetch failures surface as the inline grouping banner, never a crash.
     private var groupByMenu: some View {
         Menu {
             Picker("Group by", selection: groupByBinding) {
-                ForEach([GroupByMode.none, .project, .session, .kind], id: \.self) { mode in
+                ForEach(GroupByMode.allCases, id: \.self) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }
             .pickerStyle(.inline)
             Divider()
-            Button {} label: {
-                Text("Semantic")
-            }
-            .disabled(true)
-            .help("Semantic grouping requires server clustering support (coming soon)")
+            semanticKSubmenu
         } label: {
             Label("Group by", systemImage: "square.stack.3d.up")
         }
-        .accessibilityLabel("Group nodes by project, session, or kind")
+        .accessibilityLabel("Group nodes by project, session, kind, or semantic cluster")
         .help("Aggregates nodes into labeled super-nodes; double-click a super-node to explode it")
         .disabled(!model.hasPayload)
+    }
+
+    /// The k control (M2.6): Default omits the `k` parameter (the server's
+    /// own default, spec §3.2); the offered values cover fine→coarse
+    /// clustering. Changing k re-fetches + re-groups when semantic mode is
+    /// active, and persists across relaunches (AppConfig).
+    private var semanticKSubmenu: some View {
+        Menu("Semantic k") {
+            Picker("Semantic k", selection: semanticKBinding) {
+                Text("Default").tag(0)
+                ForEach([2, 3, 5, 8], id: \.self) { k in
+                    Text(String(k)).tag(k)
+                }
+            }
+        }
+        .disabled(!model.hasPayload)
+        .help("Neighbors per node in semantic clustering — smaller k, finer clusters")
+    }
+
+    private var semanticKBinding: Binding<Int> {
+        Binding(
+            get: { model.semanticK },
+            set: { k in Task { await model.setSemanticK(k) } }
+        )
     }
 
     private var timeWindowBinding: Binding<GraphFilters.DaysWindow> {
@@ -786,16 +877,21 @@ struct GraphView: View {
             }
         case .canvas:
             let actions = GraphContextMenu.actions(target: .canvas, payloadLoaded: model.hasPayload)
-            ForEach(actions.filter { $0.kind == .fitToView || $0.kind == .recenter }) { action in
+            let shown = actions.filter {
+                $0.kind == .fitToView || $0.kind == .recenter || $0.kind == .showInspectorPanel
+            }
+            ForEach(shown) { action in
                 contextMenuItem(action, id: nil)
             }
             Menu("Group By") {
                 Picker("Group By", selection: groupByBinding) {
-                    ForEach([GroupByMode.none, .project, .session, .kind], id: \.self) { mode in
+                    ForEach(GroupByMode.allCases, id: \.self) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
                 }
                 .pickerStyle(.inline)
+                Divider()
+                semanticKSubmenu
             }
             .disabled(!canvasActionEnabled(.setGrouping(.none), in: actions))
             Menu("Filter") {
@@ -822,13 +918,24 @@ struct GraphView: View {
     @ViewBuilder
     private func contextMenuItem(_ action: GraphContextAction, id: String?) -> some View {
         Button(action.title) {
-            guard let id else { return }
             switch action.kind {
             case .inspect, .inspectRepresentative:
-                select(id) // the SAME selection path a click drives (FR-2)
+                // Tier 2 escalation — the same path the popover's
+                // "Open in Inspector" drives (M2.6).
+                guard let id else { return }
+                model.inspect(id)
+            case .inspectInPanel:
+                // Tier 3 escalation: the panel studies the clicked node
+                // (or the current selection from the canvas menu).
+                if let id { model.inspect(id) }
+                model.showInspectorPanel()
+            case .showInspectorPanel:
+                model.showInspectorPanel()
             case .copyID, .copyGroupID:
+                guard let id else { return }
                 PasteboardWriter.copy(id)
             case .copyJSON:
+                guard let id else { return }
                 Task { @MainActor in
                     // The FR-21 mechanism: the verbatim `/doc` payload bytes,
                     // exactly what the inspector's Copy JSON ships.
@@ -837,10 +944,12 @@ struct GraphView: View {
                     }
                 }
             case .recenterHere:
+                guard let id else { return }
                 if let position = model.position(of: id) {
                     model.recenter(on: position)
                 }
             case .toggleExplode:
+                guard let id else { return }
                 model.toggleGroup(id)
             case .fitToView, .recenter, .setGrouping, .selectAllTypes, .deselectAllTypes:
                 break // canvas-only affordances, handled above
@@ -964,12 +1073,6 @@ struct GraphView: View {
     }
 
     // MARK: - Selection (drives FR-2 inspector)
-
-    /// Super-nodes select their representative member (deterministic), so the
-    /// inspector keeps working on real documents.
-    private func select(_ displayID: String) {
-        model.selection = model.selectableID(for: displayID)
-    }
 
     private var accessibilitySummary: String {
         let nodes = model.displayNodes.count

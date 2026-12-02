@@ -51,14 +51,16 @@ struct ContentView: View {
     /// (`.commands`) drives the SAME model paths as the toolbar/canvas —
     /// pan/zoom, selection, and inspector presentation live in it.
     @Environment(GraphModel.self) private var graphModel
+    /// The inspector model is created by `AglogApp` (M2.6) so the docked
+    /// column AND the Tier-3 panel window share ONE instance — two
+    /// presentations of the same selection and drill-down stack.
+    @Environment(InspectorModel.self) private var inspectorModel
+    /// Tier 3 (M2.6): opens/focuses the pop-out inspector panel; wired into
+    /// `graphModel.openInspectorPanel` so the View menu and context menus
+    /// (which cannot reach this environment) drive the same path.
+    @Environment(\.openWindow) private var openWindow
 
     @State private var destination: Destination? = .graph
-
-    // The inspector model lives here (not inside its view) so switching
-    // sidebar destinations preserves drill-down state (FR-17); it is created
-    // once with a service *provider* so config-driven client rebuilds stay
-    // visible.
-    @State private var inspectorModel: InspectorModel?
 
     var body: some View {
         @Bindable var model = graphModel
@@ -67,27 +69,21 @@ struct ContentView: View {
         } detail: {
             detail
                 .inspector(isPresented: $model.inspectorPresented) {
-                    Group {
-                        if let inspectorModel {
-                            InspectorView(model: inspectorModel, rootID: model.selection)
-                        } else {
-                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
-                    // M2.8 evidence: the inspector panel's global frame (the
-                    // geometry the toolbar no-overlap gates and the trace
-                    // compare the toolbar items against), + the XCUI identifier
-                    // the UI tests query.
-                    .accessibilityIdentifier("inspector.panel")
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear
-                                .onAppear { AglogTrace.frame("inspector.panel", geo.frame(in: .global)) }
-                                .onChange(of: geo.frame(in: .global)) { _, rect in
-                                    AglogTrace.frame("inspector.panel", rect)
-                                }
-                        }
-                    )
+                    InspectorView(model: inspectorModel, rootID: model.selection)
+                        // M2.8 evidence: the inspector panel's global frame (the
+                        // geometry the toolbar no-overlap gates and the trace
+                        // compare the toolbar items against), + the XCUI identifier
+                        // the UI tests query.
+                        .accessibilityIdentifier("inspector.panel")
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { AglogTrace.frame("inspector.panel", geo.frame(in: .global)) }
+                                    .onChange(of: geo.frame(in: .global)) { _, rect in
+                                        AglogTrace.frame("inspector.panel", rect)
+                                    }
+                            }
+                        )
                 }
                 .background(
                     // M2.8 evidence: the detail region's frame — the narrowed
@@ -105,13 +101,18 @@ struct ContentView: View {
             await appModel.run()
         }
         .task {
-            if inspectorModel == nil {
-                inspectorModel = InspectorModel(service: { appModel.service })
-            }
+            // Tier 3 (M2.6): every surface (menu bar, context menu, popover)
+            // escalates through `graphModel.showInspectorPanel()`, which
+            // calls this closure — `.commands` cannot capture the
+            // environment, so the wiring lives here, once.
+            graphModel.openInspectorPanel = { openWindow(id: "inspector-panel") }
         }
-        .onChange(of: graphModel.selection) { _, id in
-            graphModel.inspectorPresented = id != nil
-        }
+        // M2.6 tier interplay: selection NO LONGER auto-presents the docked
+        // inspector — a click is the Tier-1 quick-look (popover at the node);
+        // presenting a study surface is the deliberate ESCALATE act
+        // (`GraphModel.inspect`), which sets `inspectorPresented` itself.
+        // A presented dock/panel follows the shared selection via its own
+        // `.task(id:)`.
         // M2.8 evidence: the toggle moment, marked in the trace so the
         // surrounding `frame` lines (toolbar items + inspector panel) can be
         // read as the before/after of exactly this transition.

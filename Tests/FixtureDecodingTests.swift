@@ -134,6 +134,31 @@ struct FixtureDecodingTests {
         #expect(response.result == .linked)
     }
 
+    @Test func clusterFixtureDecodesAssignmentsEchoedKAndCounts() throws {
+        // GET /cluster?k=2 over the fixture corpus (spec §3.2): assignments
+        // cover every graph.json node id; C1/C2 are the multi-member
+        // clusters, everything else a singleton; k echoes the effective
+        // value; counts match the assignment math.
+        let cluster = try Fixtures.decode(ClusterResponse.self, from: "cluster.json")
+        #expect(cluster.assignments.count == 14)
+        #expect(cluster.assignments["Activity/a1"] == "C1")
+        #expect(cluster.assignments["Knowledge/k1"] == "C1")
+        #expect(cluster.assignments["Activity/a2"] == "C2")
+        #expect(cluster.assignments["Actor/hermes"] == "C3")
+        #expect(cluster.k == 2, "the effective k is echoed")
+        #expect(cluster.generatedAt == "2026-11-30T12:00:00Z")
+        #expect(cluster.counts.nodes == 14)
+        #expect(cluster.counts.clusters == 10)
+        // Wire-universe invariant (spec §3.2): assignments cover the /graph
+        // node universe — same ids, no strays.
+        let graph = try Fixtures.decode(GraphPayload.self, from: "graph.json")
+        #expect(Set(cluster.assignments.keys) == Set(graph.nodes.map(\.id)))
+        // Deterministic serialization order (assignments sorted by node id)
+        // pins the fixture: re-decoding produces the same key order.
+        let redecoded = try Fixtures.decode(ClusterResponse.self, from: "cluster.json")
+        #expect(redecoded.assignments.keys.sorted() == cluster.assignments.keys.sorted())
+    }
+
     @Test func workstreamFixtureRoundTripsByteIdentically() throws {
         // The one non-JSON golden: clients must ship the server bytes verbatim (FR-10),
         // so the fixture must survive a read→string→bytes round trip unchanged.

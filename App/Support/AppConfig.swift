@@ -62,6 +62,7 @@ final class AppConfig {
         static let baseURL = "connection.baseURL"
         static let binaryPath = "server.binaryPath"
         static let defaultDays = "graph.defaultDays"
+        static let semanticK = "graph.semanticK"
     }
 
     private enum Days: Int {
@@ -84,6 +85,14 @@ final class AppConfig {
     /// Default time window: 0 = All time (spec §3.2 `days` semantics).
     var defaultDays: Int {
         didSet { defaults.set(defaultDays, forKey: Key.defaultDays) }
+    }
+
+    /// Semantic grouping neighbor count (M2.6): `0` = Default (omit `k` —
+    /// the server's own default, spec §3.2); otherwise the chosen value from
+    /// {2, 3, 5, 8} (any positive integer is sent as-is; the server clamps).
+    /// Persisted so the k choice survives relaunches.
+    var semanticK: Int {
+        didSet { defaults.set(semanticK, forKey: Key.semanticK) }
     }
 
     /// Bearer token (secret — Keychain-backed). Not observed by the observation macro
@@ -157,6 +166,7 @@ final class AppConfig {
         }
         self.binaryPathOverride = defaults.string(forKey: Key.binaryPath) ?? ""
         self.defaultDays = defaults.object(forKey: Key.defaultDays) as? Int ?? Days.all.rawValue
+        self.semanticK = defaults.object(forKey: Key.semanticK) as? Int ?? 0
         self._token = KeychainStore.read(service: keychainService, account: Self.tokenAccount) ?? ""
     }
 

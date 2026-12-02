@@ -119,6 +119,126 @@ final class GraphModel {
     /// same flag as the in-content toggle button).
     var inspectorPresented = false
 
+    // MARK: - Inspector tiers (M2.6 — plan Task 21 Step 2c)
+    //
+    // Tier 1 (transient anchored popover): click a node → compact summary
+    // bubble anchored at the node; auto-dismisses on outside interaction;
+    // its ONLY navigation affordance escalates (the ANCHOR-DIVERGENCE RULE:
+    // the popover never hosts drill-down — the arrow must never point at a
+    // node the content no longer describes).
+    // Tier 2 (docked inspector): receives escalations; `inspectorPresented`.
+    // Tier 3 (pop-out panel): `inspectorPanelVisible` — the same selection
+    // studied in a utility window (opening it hides the docked column: the
+    // two surfaces are two presentations of ONE selection; keeping both
+    // would duplicate the same study surface).
+
+    /// The wire node the Tier-1 popover describes (`nil` = no popover).
+    /// Super-nodes quick-look their representative member (the same
+    /// deterministic rule as selection).
+    private(set) var quickLookID: String?
+    /// The DISPLAY id the popover anchors to — the clicked item itself (a
+    /// collapsed super-node's representative has no position; the arrow
+    /// points at what the user clicked).
+    private(set) var quickLookAnchorID: String?
+    /// The popover's fetched `/doc` (nil while loading or on failure —
+    /// the identity/degree rows render from the payload alone).
+    private(set) var quickLookDocument: AglogDocument?
+    /// True when the popover's document fetch failed (retryable by
+    /// re-clicking the node).
+    private(set) var quickLookLoadFailed = false
+    private var quickLookGeneration = 0
+
+    /// True while the pop-out inspector panel (Tier 3) is on screen. Opening
+    /// the panel hides the docked column — the two surfaces are ALTERNATIVES
+    /// (two presentations of one truth); closing the panel does NOT auto
+    /// re-dock — Toggle Inspector (⌥⌘I) is the one-action way back.
+    private(set) var inspectorPanelVisible = false
+
+    /// Presents the Tier-1 popover for a display id (node or super-node).
+    /// The click STILL drives the shared selection (the docked/panel
+    /// surfaces follow it when presented); presenting them is the deliberate
+    /// escalate act.
+    func presentQuickLook(for displayID: String) {
+        let id = selectableID(for: displayID)
+        selection = id
+        quickLookID = id
+        quickLookAnchorID = displayID
+        quickLookDocument = nil
+        quickLookLoadFailed = false
+        Task { await loadQuickLookDocument() }
+    }
+
+    /// Dismiss the Tier-1 popover (outside interaction, node folded away,
+    /// surface change, explode intent).
+    func dismissQuickLook() {
+        quickLookID = nil
+        quickLookAnchorID = nil
+        quickLookDocument = nil
+        quickLookLoadFailed = false
+        quickLookGeneration += 1
+    }
+
+    /// Tier 2 escalation — the ONE navigation path beyond the quick-look
+    /// summary (the popover's "Open in Inspector" and the context menu's
+    /// "Inspect" both land here): select the node and present the study
+    /// surface — the docked column, or the panel when it is the active
+    /// surface (it already studies the same selection).
+    func inspect(_ displayID: String) {
+        selection = selectableID(for: displayID)
+        dismissQuickLook()
+        if inspectorPanelVisible { return }
+        inspectorPresented = true
+    }
+
+    /// The Tier-1 popover's escalate affordance (anchor-divergence rule:
+    /// navigation beyond the summary escalates — never drills in place).
+    func escalateFromQuickLook() {
+        guard let id = quickLookID else { return }
+        inspect(id)
+    }
+
+    /// Opens (or focuses) the Tier-3 panel and hides the docked column —
+    /// the surfaces are alternatives studying the SAME selection.
+    func showInspectorPanel() {
+        openInspectorPanel?()
+        inspectorPresented = false
+    }
+
+    /// Wired by ContentView (a View can capture `openWindow`; `.commands`
+    /// cannot reach the environment) and by the panel's own view lifecycle.
+    var openInspectorPanel: (() -> Void)?
+
+    /// The panel view marks its window's presence (onAppear/onDisappear).
+    func setInspectorPanelVisible(_ visible: Bool) {
+        inspectorPanelVisible = visible
+    }
+
+    /// Wire degree of a node (how many links touch it) — the Tier-1
+    /// popover's connectivity row.
+    func degree(of id: String) -> Int {
+        guard let payload else { return 0 }
+        return payload.links.filter { $0.source == id || $0.target == id }.count
+    }
+
+    /// The popover's `/doc` fetch (one HTTP call, both representations —
+    /// the same pattern the inspector uses). Generation-guarded so a
+    /// dismissed or re-targeted popover's late result never lands.
+    private func loadQuickLookDocument() async {
+        guard let id = quickLookID else { return }
+        quickLookGeneration += 1
+        let generation = quickLookGeneration
+        do {
+            let raw = try await service().rawDocument(id: id)
+            let document = try JSONDecoder().decode(AglogDocument.self, from: raw)
+            guard generation == quickLookGeneration, quickLookID == id else { return }
+            quickLookDocument = document
+            quickLookLoadFailed = false
+        } catch {
+            guard generation == quickLookGeneration, quickLookID == id else { return }
+            quickLookLoadFailed = true
+        }
+    }
+
     // MARK: - Group-by aggregation (M2.5a)
 
     /// Toolbar "Group by" state (mode + exploded super-nodes).
@@ -127,6 +247,24 @@ final class GraphModel {
     private(set) var groupingEpoch = 0
     /// Exploded-group member positions: a local ring around the super-node.
     private var explodedPositions: [String: CGPoint] = [:]
+
+    // MARK: - Semantic grouping state (M2.6)
+
+    /// The persisted neighbor count (0 = Default → omit `k`, the server's
+    /// own default, spec §3.2). Wired to `AppConfig.semanticK` by the app.
+    private(set) var semanticK: Int
+    /// Persists `semanticK` (wired to AppConfig by the app; tests inject).
+    private let persistSemanticK: ((Int) -> Void)?
+
+    /// The current `/api/v1/cluster` assignments (node id → cluster id) —
+    /// the LAST successful fetch; empty until semantic mode is entered.
+    private var clusterAssignments: [String: String] = [:]
+    /// The last clustering's server-side counts (surface/testing).
+    private(set) var semanticClusterCounts: ClusterCounts?
+    /// Non-nil when the last semantic fetch failed — surfaced INLINE near the
+    /// Group-by control (friendly error, never a crash; the mode stays on
+    /// its previous setting and the item stays retryable).
+    private(set) var groupingError: String?
 
     /// What the canvas renders: individual wire nodes, exploded members, and
     /// labeled super-nodes with counts (draw order: payload order, then
@@ -141,8 +279,14 @@ final class GraphModel {
 
     private var fetchGeneration = 0
 
-    init(service: @escaping ServiceProvider) {
+    init(
+        service: @escaping ServiceProvider,
+        semanticK: Int = 0,
+        persistSemanticK: ((Int) -> Void)? = nil
+    ) {
         self.service = service
+        self.semanticK = max(0, semanticK)
+        self.persistSemanticK = persistSemanticK
     }
 
     // MARK: Fetching (FR-6 re-query)
@@ -268,15 +412,127 @@ final class GraphModel {
         return currentAggregation().links
     }
 
-    /// Switch grouping mode (None/Project/Session/Kind). The reserved
-    /// `.semantic` slot is refused; the aggregated super-nodes feed the SAME
-    /// ForceLayout; exploded members re-ring around their new anchors.
+    /// Switch grouping mode (None/Project/Session/Kind/Semantic — M2.6
+    /// enables the server-backed semantic mode). Semantic FETCHES the
+    /// cluster assignments FIRST: on failure the mode stays where it was
+    /// and `groupingError` carries the friendly message (spec §3.2: the
+    /// no-vector-stack 500 `server_error` is surfaced, not crashed). The
+    /// aggregated super-nodes feed the SAME ForceLayout; exploded members
+    /// re-ring around their new anchors.
+    ///
+    /// GROUP-BY FILLS THE VIEW AT THE CURRENT ZOOM (USER-DIRECTED
+    /// 2026-12-02, plan Step 2d): the fresh layout's raw coordinates have
+    /// nothing to do with the user's current view, but instead of the old
+    /// zoom-to-fit jump, `fillVisibleViewport` transforms the new positions
+    /// to COVER the visible viewport rect at the CURRENT zoom and pan —
+    /// the viewport value itself is never touched (no `viewport src=fit`
+    /// trace line on grouping epochs; the `grouping_epoch` event carries
+    /// the unchanged viewport as the honest record).
     func setGrouping(_ mode: GroupByMode) async {
-        guard mode.isAvailable, mode != aggregation.mode else { return }
-        aggregation.setMode(mode)
+        guard mode != aggregation.mode else { return }
+        if mode == .semantic {
+            guard await loadSemanticAssignments() else { return }
+        }
+        aggregation.setMode(mode, assignments: clusterAssignments)
         explodedPositions = [:]
         await runLayout(generation: fetchGeneration)
+        fillVisibleViewport(mode: mode)
         groupingEpoch += 1
+    }
+
+    /// The k control (Group-by menu's k submenu): persists, and re-fetches +
+    /// re-groups when semantic mode is ACTIVE. Values ≤ 0 mean Default.
+    func setSemanticK(_ k: Int) async {
+        let clamped = max(0, k)
+        guard clamped != semanticK else { return }
+        semanticK = clamped
+        persistSemanticK?(clamped)
+        groupingError = nil
+        guard aggregation.mode == .semantic, payload != nil else { return }
+        if await loadSemanticAssignments() {
+            explodedPositions = [:]
+            await runLayout(generation: fetchGeneration)
+            fillVisibleViewport(mode: .semantic)
+            groupingEpoch += 1
+        }
+    }
+
+    /// The k value sent on the wire (`nil` = omit the parameter → the
+    /// server's default 5, spec §3.2).
+    var semanticKParameter: Int? { semanticK > 0 ? semanticK : nil }
+
+    /// Fetch `/api/v1/cluster` for the current k. On success updates the
+    /// cached assignments (and, when semantic mode is already active, the
+    /// live aggregation state — explosions preserved) and clears the error;
+    /// on failure sets the friendly inline error and returns false (the
+    /// caller leaves the mode alone).
+    @discardableResult
+    private func loadSemanticAssignments() async -> Bool {
+        do {
+            let response = try await service().cluster(k: semanticKParameter)
+            clusterAssignments = response.assignments
+            semanticClusterCounts = response.counts
+            aggregation.updateClusterAssignments(response.assignments)
+            groupingError = nil
+            return true
+        } catch {
+            groupingError = "Semantic grouping is unavailable — \(AglogErrorDescription.describe(error))"
+            return false
+        }
+    }
+
+    /// The inline error banner's Retry: re-attempt the semantic fetch and,
+    /// when the mode was never entered (the failure pre-switch), complete
+    /// the mode switch. Already-active mode just re-groups on success.
+    func retrySemanticGrouping() async {
+        guard groupingError != nil, await loadSemanticAssignments() else { return }
+        guard aggregation.mode != .semantic else { return }
+        aggregation.setMode(.semantic, assignments: clusterAssignments)
+        explodedPositions = [:]
+        await runLayout(generation: fetchGeneration)
+        fillVisibleViewport(mode: .semantic)
+        groupingEpoch += 1
+    }
+
+    // MARK: - Fill-the-visible-viewport (M2.6, user-directed 2026-12-02)
+
+    /// Transform the freshly laid-out positions so the aggregated content
+    /// COVERS the visible viewport rect at the CURRENT zoom and pan:
+    /// uniform cover-scale (fills both axes — the overflowing axis crops
+    /// beyond the edges; the visible area stays fully used), centered on
+    /// the visible rect's center. The viewport VALUE never mutates here —
+    /// Fit (⌘0) and Recenter stay the only paths that move it on purpose,
+    /// and the trace's `grouping_epoch` line records the unchanged viewport
+    /// as the honest no-fit proof.
+    private func fillVisibleViewport(mode: GroupByMode) {
+        guard let size = canvasSize, size.width > 0, size.height > 0 else { return }
+        let bounds = contentBounds
+        guard bounds.width > 0 || bounds.height > 0 else { return }
+        let origin = viewport.toGraph(.zero)
+        let visibleWidth = size.width / viewport.scale
+        let visibleHeight = size.height / viewport.scale
+        let ratioX = bounds.width > 0 ? visibleWidth / bounds.width : 0
+        let ratioY = bounds.height > 0 ? visibleHeight / bounds.height : 0
+        let fillScale = max(ratioX, ratioY, 0)
+        let visibleCenter = CGPoint(x: origin.x + visibleWidth / 2, y: origin.y + visibleHeight / 2)
+        let boundsCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+        func transform(_ point: CGPoint) -> CGPoint {
+            fillScale == 0 ? visibleCenter : CGPoint(
+                x: visibleCenter.x + (point.x - boundsCenter.x) * fillScale,
+                y: visibleCenter.y + (point.y - boundsCenter.y) * fillScale
+            )
+        }
+        layoutPositions = layoutPositions.mapValues(transform)
+        dragPositions = dragPositions.mapValues(transform)
+        rebuildExplodedPositions() // member rings follow their transformed anchors
+        AglogTrace.event(
+            "grouping_epoch",
+            "mode=\(mode.rawValue)",
+            "k=\(mode == .semantic ? (semanticKParameter.map(String.init) ?? "default") : "na")",
+            "fill_scale=\(AglogTrace.num(fillScale))",
+            "bounds=\(AglogTrace.rect(bounds))",
+            "viewport=\(AglogTrace.vp(viewport))"
+        )
     }
 
     /// Rebuild the aggregated layout after a filter change (group membership
@@ -544,6 +800,13 @@ final class GraphModel {
                 return
             }
             phase = .populated
+            // Semantic mode studies the SAME fetched universe: refresh the
+            // cluster assignments with the graph (best-effort — on failure
+            // the previous assignments stay and the inline error surfaces;
+            // the index may also catch up between refreshes, spec §3.2).
+            if aggregation.mode == .semantic, !graph.isEmpty {
+                await loadSemanticAssignments()
+            }
             // Layout off the main actor (NFR-1: the UI stays responsive while
             // stabilizing; ForceLayout is Sendable so this is data-race-free).
             await runLayout(generation: generation)

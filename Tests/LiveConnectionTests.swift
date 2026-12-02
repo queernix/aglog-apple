@@ -404,6 +404,92 @@ struct LiveConnectionTests {
         }
     }
 
+    @Test("M2.6: live /cluster — typed assignments, k echo, determinism (throwaway DB)")
+    func liveClusterEndpointThroughTheTypedClient() async throws {
+        var evidence: [String: String] = [:]
+
+        try await Self.withLiveServer { fixture, _ in
+            // Seed two semantically distinct activity groups (the core
+            // repo's live-cluster pattern) so non-trivial clusters are
+            // possible once the ASYNC vector index catches up (spec §3.2).
+            let groups: [[String]] = [
+                [
+                    "tuned postgresql autovacuum thresholds on the reports database",
+                    "rebalanced postgresql vacuum workers to cut table bloat",
+                    "documented postgresql vacuum tuning parameters for the ops runbook",
+                ],
+                [
+                    "refactored the react dashboard components to typescript strict mode",
+                    "migrated react class components to typescript hooks",
+                    "added typescript generics to the react form widgets",
+                ],
+            ]
+            for summary in groups.flatMap({ $0 }) {
+                _ = try fixture.runCLI("log", "--kind", "implement", "--summary", summary)
+            }
+
+            let client = ApiClient(baseURL: fixture.serveURL, token: fixture.serverToken)
+            let graph = try await client.graph(days: nil, project: nil)
+            let nodeIDs = Set(graph.nodes.map(\.id))
+
+            // The k echo is server-side coercion (spec §3.2) — deterministic,
+            // no vectors needed: omitted → the server's default 5; explicit
+            // 2 → 2. A stack without the vector index answers 500
+            // `server_error` — that IS the client contract's other branch
+            // (surface friendly, disable the mode), so assert it too.
+            let first: ClusterResponse
+            do {
+                first = try await client.cluster(k: nil)
+            } catch let error as AglogAPIError where error.code == .serverError {
+                #expect(error.httpStatusCode == 500)
+                print("[live] vector stack unavailable — the 500 server_error path asserted instead")
+                evidence["GET /cluster (no vector stack)"] = "500 server_error (envelope decoded)"
+                return
+            }
+            #expect(first.k == 5, "omitted k echoes the server default")
+
+            // Assignments cover EVERY /graph node id (spec §3.2 universe rule).
+            #expect(Set(first.assignments.keys) == nodeIDs,
+                    "assignments must cover the graph universe; \(nodeIDs.count) nodes")
+            #expect(first.counts.nodes == nodeIDs.count)
+            #expect(first.counts.clusters == Set(first.assignments.values).count)
+            #expect(first.assignments.values.allSatisfy { $0.hasPrefix("C") })
+
+            // Determinism (normative): identical OBSERVABLE state → identical
+            // assignments. The vector index is asynchronous (spec §3.2: a
+            // recently committed document may cluster singly until the index
+            // catches up), so determinism is gated on INDEX STABILITY — two
+            // consecutive calls agreeing — not on wall-clock timing.
+            let k2 = try await client.cluster(k: 2)
+            #expect(k2.k == 2, "the effective k is echoed")
+
+            var previous = k2
+            var current = try await client.cluster(k: 2)
+            var stable = current.assignments == previous.assignments
+            let deadline = Date().addingTimeInterval(15)
+            while !stable, Date() < deadline {
+                try await Task.sleep(for: .seconds(1))
+                previous = current
+                current = try await client.cluster(k: 2)
+                stable = current.assignments == previous.assignments
+            }
+            #expect(stable, "consecutive /cluster calls must agree once the index settles: \(previous.counts.clusters) → \(current.counts.clusters) clusters")
+
+            let split = current.counts.clusters < current.counts.nodes
+            print("[live] /cluster k=2: \(current.counts.nodes) nodes → \(current.counts.clusters) clusters\(split ? " (semantic split materialized)" : " (still singletons — no split observed within 15s)")")
+            evidence["GET /cluster?k=2"] =
+                "200 nodes=\(current.counts.nodes) clusters=\(current.counts.clusters) stable=\(stable)"
+
+            let path = URL(fileURLWithPath: "/tmp/aglog-m26-live-cluster-evidence.json")
+            let payload = try JSONSerialization.data(
+                withJSONObject: ["database": fixture.database, "endpoints": evidence],
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            try payload.write(to: path)
+            print("[live] evidence written to \(path.path)")
+        }
+    }
+
     @Test("FR-17: AppModel flips connected → disconnected when serve stops")
     func appModelConnectionStateFlipsWithServerLifecycle() async throws {
         try await Self.withLiveServer { fixture, _ in

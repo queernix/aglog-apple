@@ -37,6 +37,16 @@ public protocol AglogServicing: Sendable {
     /// defaults server-side to 7 (spec §3.2 parameter table).
     func review(days: Int?) async throws -> ReviewReport
 
+    /// `GET /api/v1/cluster?k=N` — deterministic semantic clustering over the
+    /// vector index (spec §3.2), powering the client's Semantic grouping mode.
+    /// - Parameter k: `nil` = omit the parameter (server default **5**); the
+    ///   effective value is echoed in the response. Values >100 clamp
+    ///   server-side to 100.
+    ///
+    /// Errors: a stack without the vector index answers 500 `server_error` —
+    /// callers surface that as a friendly inline message (spec §3.2).
+    func cluster(k: Int?) async throws -> ClusterResponse
+
     /// `POST /api/v1/link` — apply one edge; the only write endpoint.
     func link(_ request: LinkRequest) async throws -> LinkResponse
 }

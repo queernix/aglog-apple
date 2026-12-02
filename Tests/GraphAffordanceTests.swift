@@ -50,6 +50,10 @@ struct GraphAffordanceTests {
             try Fixtures.decode(ReviewReport.self, from: "review.json")
         }
 
+        func cluster(k: Int?) async throws -> ClusterResponse {
+            try Fixtures.decode(ClusterResponse.self, from: "cluster.json")
+        }
+
         func link(_ request: LinkRequest) async throws -> LinkResponse {
             try JSONDecoder().decode(LinkResponse.self, from: Data(#"{"result": "linked"}"#.utf8))
         }
@@ -69,9 +73,9 @@ struct GraphAffordanceTests {
 
     // MARK: - Context-menu affordance model (per target + app state)
 
-    @Test func nodeTargetOffersInspectCopyAndRecenter() {
+    @Test func nodeTargetOffersInspectPanelCopyAndRecenter() {
         let actions = GraphContextMenu.actions(target: .node(id: "Activity/a1"), payloadLoaded: true)
-        #expect(actions.map(\.title) == ["Inspect", "Copy ID", "Copy JSON", "Recenter Here"])
+        #expect(actions.map(\.title) == ["Inspect", "Inspect in Panel", "Copy ID", "Copy JSON", "Recenter Here"])
         let allEnabled = actions.allSatisfy(\.isEnabled)
         #expect(allEnabled, "with a payload every node action is enabled")
         // No payload: the affordances stay VISIBLE but disable honestly.
@@ -94,10 +98,11 @@ struct GraphAffordanceTests {
         #expect(allEnabled)
     }
 
-    @Test func canvasTargetOffersViewportGroupingAndFilters() {
+    @Test func canvasTargetOffersViewportGroupingFiltersAndPanel() {
         let actions = GraphContextMenu.actions(target: .canvas, payloadLoaded: true)
-        #expect(Array(actions.map(\.kind).prefix(2)) == [.fitToView, .recenter])
-        #expect(actions.filter { if case .setGrouping = $0.kind { true } else { false } }.count == 4)
+        #expect(Array(actions.map(\.kind).prefix(3)) == [.fitToView, .recenter, .showInspectorPanel])
+        #expect(actions.filter { if case .setGrouping = $0.kind { true } else { false } }.count == 5,
+                "None/Project/Session/Kind + the M2.6 Semantic slot")
         #expect(actions.contains { $0.kind == .selectAllTypes })
         #expect(actions.contains { $0.kind == .deselectAllTypes })
         let allEnabled = actions.allSatisfy(\.isEnabled)

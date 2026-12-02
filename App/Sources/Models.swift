@@ -406,6 +406,52 @@ public struct ReviewReport: Decodable, Hashable, Sendable {
     }
 }
 
+// MARK: - Cluster (GET /api/v1/cluster — spec §3.2, M2.6)
+
+/// `/cluster` counts: assignments (one per `/graph` node id) + distinct
+/// cluster ids.
+public struct ClusterCounts: Decodable, Hashable, Sendable {
+    private let _nodes: Int
+    private let _clusters: Int
+
+    /// Number of assignments (one per `/graph` node id — spec §3.2).
+    public var nodes: Int { _nodes }
+    /// Distinct cluster ids.
+    public var clusters: Int { _clusters }
+
+    private enum CodingKeys: String, CodingKey {
+        case _nodes = "nodes"
+        case _clusters = "clusters"
+    }
+}
+
+/// `GET /api/v1/cluster?k=N` — deterministic semantic clustering over the
+/// vector index (spec §3.2): node id → cluster id (`C1`, `C2`, …), the
+/// **effective** `k` echoed, and counts. `assignments` covers every
+/// `/graph` node id; nodes without an embedding cluster singly. On a stack
+/// where the vector index is unavailable the endpoint answers 500
+/// `server_error` (surfaced by the client as a friendly inline error).
+public struct ClusterResponse: Decodable, Hashable, Sendable {
+    private let _assignments: [String: String]
+    private let _k: Int
+    private let _generatedAt: String
+    private let _counts: ClusterCounts
+
+    public var assignments: [String: String] { _assignments }
+    /// The effective neighbor count (server default 5; clamps at 100).
+    public var k: Int { _k }
+    /// RFC 3339 generation timestamp, verbatim.
+    public var generatedAt: String { _generatedAt }
+    public var counts: ClusterCounts { _counts }
+
+    private enum CodingKeys: String, CodingKey {
+        case _assignments = "assignments"
+        case _k = "k"
+        case _generatedAt = "generated_at"
+        case _counts = "counts"
+    }
+}
+
 // MARK: - Link (POST /api/v1/link — the only write endpoint)
 
 public struct LinkRequest: Encodable, Hashable, Sendable {

@@ -136,14 +136,101 @@ struct GraphAggregationTests {
         #expect(state.mode == .kind)
         #expect(state.explodedGroupIDs.isEmpty)
 
-        // Semantic is the reserved slot: the mode switch is refused.
-        state.setMode(.semantic)
-        #expect(state.mode == .kind, "semantic grouping is unavailable (M2.5b)")
+        // M2.6: semantic is a REAL mode now — it carries its freshly fetched
+        // cluster assignments and resets explosions like every mode change.
+        state.explode("g3")
+        state.setMode(.semantic, assignments: ["n1": "C1", "n2": "C1"])
+        #expect(state.mode == .semantic)
+        #expect(state.explodedGroupIDs.isEmpty)
+        #expect(state.clusterAssignments == ["n1": "C1", "n2": "C1"])
+
+        // A non-semantic mode clears the assignments (they describe a
+        // grouping that no longer exists)…
+        state.setMode(.session)
+        #expect(state.clusterAssignments.isEmpty)
+
+        // …while an in-mode refresh keeps explosions (a graph re-fetch).
+        state.setMode(.semantic, assignments: ["n1": "C1", "n2": "C1", "n3": "C2"])
+        state.explode("g4")
+        state.updateClusterAssignments(["n1": "C9"])
+        #expect(state.clusterAssignments == ["n1": "C9"])
+        #expect(state.isExploded("g4"), "an in-mode refresh preserves explosions")
+        // The refresh is a no-op outside semantic mode.
+        var other = AggregationState(mode: .kind)
+        other.updateClusterAssignments(["x": "C1"])
+        #expect(other.clusterAssignments.isEmpty)
     }
 
-    @Test func semanticModeIsReservedAndUnavailable() {
-        #expect(GroupByMode.semantic.isAvailable == false)
-        #expect(GroupByMode.allCases.filter(\.isAvailable).count == 4)
+    @Test func everyGroupByModeIsClientImplementable() {
+        let available = GroupByMode.allCases.map(\.isAvailable)
+        #expect(available.allSatisfy { $0 })
+    }
+
+    // MARK: - Semantic grouping (server /cluster assignments — M2.6)
+
+    /// The vendored cluster.json pins the fixture corpus's assignments:
+    /// C1 = {a1, k1, k2}, C2 = {a2, a3, a4}, every other node a singleton.
+    private func semanticState(assignments: [String: String]? = nil) -> AggregationState {
+        let cluster = assignments ?? (try! Fixtures.decode(ClusterResponse.self, from: "cluster.json")).assignments
+        var state = AggregationState(mode: .semantic)
+        state.setMode(.semantic, assignments: cluster)
+        return state
+    }
+
+    @Test func semanticGroupsFollowTheClusterAssignments() throws {
+        let agg = build(.semantic, state: semanticState())
+        #expect(agg.groups.count == 2, "only C1 and C2 have ≥ 2 members")
+
+        let c1 = try #require(agg.groups.first { $0.id == "group:semantic:C1" })
+        #expect(c1.memberIDs == ["Activity/a1", "Knowledge/k1", "Knowledge/k2"])
+        #expect(c1.label == "semantic cluster C1 — 1 activity · 2 knowledge")
+        // Dominant member type: 2 knowledge beat 1 activity.
+        #expect(c1.dominantType == .knowledge)
+
+        let c2 = try #require(agg.groups.first { $0.id == "group:semantic:C2" })
+        #expect(c2.memberIDs == ["Activity/a2", "Activity/a3", "Activity/a4"])
+        #expect(c2.label == "semantic cluster C2 — 3 activities")
+        #expect(c2.dominantType == .activity)
+
+        // Singletons (and unassigned nodes) stay individual: 14 − 6 folded.
+        #expect(agg.individualIDs.count == 8)
+        #expect(Set(["Actor/hermes", "Actor/jamie", "Project/xdmod", "Session/s1",
+                     "Session/s2", "Concept/sacct", "Artifact/report-csv",
+                     "Repository/aglog"]).isSubset(of: Set(agg.individualIDs)))
+        #expect(agg.groupOf["Activity/a1"] == "group:semantic:C1")
+        #expect(agg.groupOf["Concept/sacct"] == nil)
+    }
+
+    @Test func semanticSingletonClustersAndUnassignedNodesStayIndividual() {
+        // Single-member clusters render as themselves — a one-node super-node
+        // communicates no grouping; ditto a node the server never assigned.
+        let state = semanticState(assignments: [
+            "Activity/a1": "C1", "Activity/a2": "C1", // a real cluster
+            "Activity/a3": "C2",                      // singleton cluster
+            "Knowledge/k1": "C3", "Knowledge/k2": "C3",
+            // Activity/a4 deliberately unassigned.
+        ])
+        let agg = build(.semantic, state: state)
+        #expect(agg.groups.map(\.id) == ["group:semantic:C1", "group:semantic:C3"])
+        #expect(agg.individualIDs.contains("Activity/a3"))
+        #expect(agg.individualIDs.contains("Activity/a4"))
+    }
+
+    @Test func semanticGroupsWithoutActivitiesOrKnowledgeLabelByCount() throws {
+        let state = semanticState(assignments: ["Actor/hermes": "C1", "Actor/jamie": "C1"])
+        let agg = build(.semantic, state: state)
+        let group = try #require(agg.groups.first)
+        #expect(group.label == "semantic cluster C1 — 2 nodes")
+    }
+
+    @Test func semanticGroupingSurvivesTypeFilters() {
+        // Hide knowledge: C1 drops to one member (a1) → no super-node; C2
+        // keeps its three activities. Group membership derives from the
+        // VISIBLE graph.
+        let visible = payload.nodes.filter { $0.type != .knowledge }
+        let agg = build(.semantic, state: semanticState(), visible: visible)
+        #expect(agg.groups.map(\.id) == ["group:semantic:C2"])
+        #expect(agg.individualIDs.contains("Activity/a1"), "C1 collapsed to a singleton")
     }
 
     // MARK: - Explode placement (members laid out locally around the super-node)

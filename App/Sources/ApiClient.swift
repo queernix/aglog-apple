@@ -65,6 +65,10 @@ public final class ApiClient: AglogServicing {
         try await get("review", query: [("days", days.map(String.init))])
     }
 
+    public func cluster(k: Int?) async throws -> ClusterResponse {
+        try await get("cluster", query: [("k", k.map(String.init))])
+    }
+
     public func link(_ request: LinkRequest) async throws -> LinkResponse {
         let body = try JSONEncoder().encode(request)
         let (data, http) = try await perform(method: "POST", path: "link", body: body)

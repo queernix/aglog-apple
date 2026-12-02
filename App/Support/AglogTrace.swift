@@ -33,6 +33,12 @@ import CoreGraphics
 ///                         control, menu, fit, recenter, …) — the sibling-path
 ///                         detector: an unexpected mutator between drag events
 ///                         shows up with its own src
+/// - `grouping_epoch`     — one per grouping-mode / k change (M2.6): mode,
+///                         effective k, the fill transform applied to the new
+///                         layout, and the viewport UNCHANGED — grouping
+///                         fills the visible rect at the current zoom
+///                         (user-directed 2026-12-02); no `viewport src=fit`
+///                         line ever rides a grouping epoch
 /// - `toolbar_frame`     — a toolbar item's global frame (on geometry change)
 /// - `inspector_frame`   — the inspector panel's global frame
 /// - `inspector_toggle`  — the toggle moment, with window/content geometry

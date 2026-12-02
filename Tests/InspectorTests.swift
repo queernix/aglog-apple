@@ -49,6 +49,10 @@ struct InspectorTests {
             try Fixtures.decode(ReviewReport.self, from: "review.json")
         }
 
+        func cluster(k: Int?) async throws -> ClusterResponse {
+            try Fixtures.decode(ClusterResponse.self, from: "cluster.json")
+        }
+
         func link(_ request: LinkRequest) async throws -> LinkResponse {
             try JSONDecoder().decode(LinkResponse.self, from: Data(#"{"result": "linked"}"#.utf8))
         }

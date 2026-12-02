@@ -306,6 +306,66 @@ final class AglogUITests: XCTestCase {
         )
     }
 
+    // MARK: - Inspector tiers (M2.6 — popover escalation + pop-out panel)
+
+    /// Tier 1 → Tier 2: clicking a node presents the anchored quick-look
+    /// popover; its "Open in Inspector" escalates to the docked surface
+    /// (the popover NEVER hosts drill-down — the anchor-divergence rule).
+    func testQuickLookPopoverEscalatesToDockedInspector() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+        let canvas = app.descendants(matching: .any)["graph.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30), "graph canvas must exist")
+
+        // Tier 1: a node click quick-looks (NOT the dock — presenting a
+        // study surface is the deliberate escalate act).
+        let nodeButton = canvas.descendants(matching: .button).firstMatch
+        XCTAssertTrue(nodeButton.waitForExistence(timeout: 30), "graph must populate")
+        nodeButton.click()
+        let popover = app.descendants(matching: .any)["quicklook.popover"]
+        XCTAssertTrue(popover.waitForExistence(timeout: 10), "the quick-look popover must anchor at the clicked node")
+        let docked = app.descendants(matching: .any)["inspector.panel"]
+        XCTAssertFalse(docked.exists, "a mere click must not auto-present the docked inspector")
+
+        // Escalate: the popover's ONE navigation affordance.
+        let escalate = app.buttons["quicklook.openInInspector"]
+        XCTAssertTrue(escalate.waitForExistence(timeout: 5), "the escalate affordance must exist")
+        escalate.click()
+        XCTAssertTrue(docked.waitForExistence(timeout: 10), "escalation must present the docked inspector")
+    }
+
+    /// Tier 3: the View menu's "Show Inspector as Panel" opens the pop-out
+    /// window and hides the docked column (two presentations of one
+    /// selection — never both).
+    func testShowInspectorAsPanelOpensPopOutWindow() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+        let canvas = app.descendants(matching: .any)["graph.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30), "graph canvas must exist")
+
+        // Present the dock, then take the panel path.
+        let toggle = app.buttons["toolbar.toggleInspector"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        let docked = app.descendants(matching: .any)["inspector.panel"]
+        if !docked.exists { toggle.click() }
+        XCTAssertTrue(docked.waitForExistence(timeout: 10))
+
+        let viewMenu = app.menuBars.menuBarItems["View"]
+        XCTAssertTrue(viewMenu.waitForExistence(timeout: 5), "View menu must exist")
+        viewMenu.click()
+        let panelItem = viewMenu.menuItems["Show Inspector as Panel"]
+        XCTAssertTrue(panelItem.waitForExistence(timeout: 5), "the View menu panel item must exist")
+        panelItem.click()
+
+        let panel = app.descendants(matching: .any)["inspector.popout"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 10), "the pop-out panel window must open")
+        XCTAssertFalse(docked.exists, "opening the panel hides the docked column")
+    }
+
     // MARK: - Trace plumbing
 
     private var traceURL: URL {
