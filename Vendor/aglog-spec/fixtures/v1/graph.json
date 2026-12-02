@@ -1,0 +1,191 @@
+{
+  "nodes": [
+    {
+      "id": "Actor/hermes",
+      "type": "Actor",
+      "label": "hermes"
+    },
+    {
+      "id": "Actor/jamie",
+      "type": "Actor",
+      "label": "jamie"
+    },
+    {
+      "id": "Project/xdmod",
+      "type": "Project",
+      "label": "xdmod"
+    },
+    {
+      "id": "Session/s1",
+      "type": "Session",
+      "label": "session 2026-11-29"
+    },
+    {
+      "id": "Session/s2",
+      "type": "Session",
+      "label": "session 2026-11-29"
+    },
+    {
+      "id": "Activity/a1",
+      "type": "Activity",
+      "label": "fix: fixed parser regex"
+    },
+    {
+      "id": "Activity/a2",
+      "type": "Activity",
+      "label": "implement: built csv export of usage"
+    },
+    {
+      "id": "Activity/a3",
+      "type": "Activity",
+      "label": "verify: acceptance smoke: booted the serve tour (re…"
+    },
+    {
+      "id": "Activity/a4",
+      "type": "Activity",
+      "label": "decide: pair review of csv export with jamie (human…"
+    },
+    {
+      "id": "Knowledge/k1",
+      "type": "Knowledge",
+      "label": "ElapsedRaw is seconds"
+    },
+    {
+      "id": "Knowledge/k2",
+      "type": "Knowledge",
+      "label": "sacct Elapsed counts wall-clock seconds"
+    },
+    {
+      "id": "Concept/sacct",
+      "type": "Concept",
+      "label": "sacct"
+    },
+    {
+      "id": "Artifact/report-csv",
+      "type": "Artifact",
+      "label": "report.csv"
+    },
+    {
+      "id": "Repository/aglog",
+      "type": "Repository",
+      "label": "aglog"
+    }
+  ],
+  "links": [
+    {
+      "source": "Session/s1",
+      "target": "Actor/hermes",
+      "rel": "actor"
+    },
+    {
+      "source": "Session/s1",
+      "target": "Project/xdmod",
+      "rel": "project"
+    },
+    {
+      "source": "Session/s1",
+      "target": "Repository/aglog",
+      "rel": "repository"
+    },
+    {
+      "source": "Session/s2",
+      "target": "Actor/hermes",
+      "rel": "actor"
+    },
+    {
+      "source": "Session/s2",
+      "target": "Project/xdmod",
+      "rel": "project"
+    },
+    {
+      "source": "Session/s2",
+      "target": "Session/s1",
+      "rel": "parent"
+    },
+    {
+      "source": "Activity/a1",
+      "target": "Session/s1",
+      "rel": "session"
+    },
+    {
+      "source": "Activity/a1",
+      "target": "Concept/sacct",
+      "rel": "mentions"
+    },
+    {
+      "source": "Activity/a2",
+      "target": "Session/s1",
+      "rel": "session"
+    },
+    {
+      "source": "Activity/a2",
+      "target": "Activity/a1",
+      "rel": "part_of"
+    },
+    {
+      "source": "Activity/a2",
+      "target": "Artifact/report-csv",
+      "rel": "produced"
+    },
+    {
+      "source": "Activity/a2",
+      "target": "Activity/a1",
+      "rel": "related_to"
+    },
+    {
+      "source": "Activity/a3",
+      "target": "Session/s2",
+      "rel": "session"
+    },
+    {
+      "source": "Activity/a3",
+      "target": "Concept/sacct",
+      "rel": "mentions"
+    },
+    {
+      "source": "Activity/a4",
+      "target": "Session/s1",
+      "rel": "session"
+    },
+    {
+      "source": "Activity/a4",
+      "target": "Concept/sacct",
+      "rel": "mentions"
+    },
+    {
+      "source": "Activity/a4",
+      "target": "Actor/jamie",
+      "rel": "actors"
+    },
+    {
+      "source": "Knowledge/k1",
+      "target": "Activity/a1",
+      "rel": "discovered_in"
+    },
+    {
+      "source": "Knowledge/k2",
+      "target": "Activity/a2",
+      "rel": "discovered_in"
+    },
+    {
+      "source": "Knowledge/k2",
+      "target": "Concept/sacct",
+      "rel": "about"
+    },
+    {
+      "source": "Knowledge/k2",
+      "target": "Knowledge/k1",
+      "rel": "supersedes"
+    },
+    {
+      "source": "Project/xdmod",
+      "target": "Repository/aglog",
+      "rel": "repositories"
+    },
+    {
+      "source": "Artifact/report-csv",
+      "target": "Repository/aglog",
+      "rel": "repository"
+    }
+  ]
+}

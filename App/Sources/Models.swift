@@ -1,0 +1,446 @@
+import Foundation
+
+// Typed wire models for the aglog Desktop API v1 (spec §3.2).
+//
+// Conventions:
+// - Wire field names are exactly the aglog schema / API property names (spec §3.2):
+//   raw documents use `@id` / `@type`; everything else is verbatim (`part_of`,
+//   `discovered_in`, `started_at`, …).
+// - Per spec §3.1, servers add fields only additively and clients MUST ignore unknown
+//   fields; `JSONDecoder` ignores unknown keys by default. Where a field's *value set*
+//   is known to grow additively (review `kind`, `severity`, finding `suggested_predicate`)
+//   the model is tolerant of unknown values instead of throwing.
+// - Normative frozen enumerations (`node.type` 8 kinds, `link.rel` 14 rels) are strict
+//   enums: an out-of-set value from a v1 server is a spec violation and should fail loudly.
+// - Timestamps are kept as RFC 3339 strings (spec §3.2); client-side Date parsing is
+//   deferred to the M3 cadence chart, which is the first consumer.
+
+// MARK: - Meta (GET /api/v1/meta)
+
+public struct Meta: Decodable, Hashable, Sendable {
+    private let _product: String
+    private let _version: String
+    private let _api: Int
+    private let _database: String
+    private let _up: Bool
+
+    public var product: String { _product }
+    public var version: String { _version }
+    /// API major version; this client speaks `1`.
+    public var api: Int { _api }
+    public var database: String { _database }
+    public var isUp: Bool { _up }
+
+    private enum CodingKeys: String, CodingKey {
+        case _product = "product"
+        case _version = "version"
+        case _api = "api"
+        case _database = "database"
+        case _up = "up"
+    }
+}
+
+// MARK: - Graph (GET /api/v1/graph)
+
+/// Normative `node.type` set (spec §3.2): 8 node kinds.
+public enum NodeType: String, Decodable, Encodable, Hashable, Sendable, CaseIterable {
+    case actor = "Actor"
+    case project = "Project"
+    case session = "Session"
+    case activity = "Activity"
+    case knowledge = "Knowledge"
+    case concept = "Concept"
+    case artifact = "Artifact"
+    case repository = "Repository"
+}
+
+/// Normative `link.rel` set (spec §3.2): 14 rels. Edge direction is triple direction:
+/// source is the subject, target the object.
+public enum LinkRel: String, Decodable, Encodable, Hashable, Sendable, CaseIterable {
+    case actor
+    case project
+    case session
+    case partOf = "part_of"
+    case mentions
+    case produced
+    case relatedTo = "related_to"
+    case discoveredIn = "discovered_in"
+    case about
+    case supersedes
+    case repository
+    case repositories
+    case parent
+    case actors
+}
+
+public struct GraphNode: Decodable, Hashable, Sendable {
+    private let _id: String
+    private let _type: NodeType
+    private let _label: String
+
+    public var id: String { _id }
+    public var type: NodeType { _type }
+    public var label: String { _label }
+
+    private enum CodingKeys: String, CodingKey {
+        case _id = "id"
+        case _type = "type"
+        case _label = "label"
+    }
+}
+
+public struct GraphLink: Decodable, Hashable, Sendable {
+    private let _source: String
+    private let _target: String
+    private let _rel: LinkRel
+
+    public var source: String { _source }
+    public var target: String { _target }
+    public var rel: LinkRel { _rel }
+
+    private enum CodingKeys: String, CodingKey {
+        case _source = "source"
+        case _target = "target"
+        case _rel = "rel"
+    }
+}
+
+public struct GraphPayload: Decodable, Hashable, Sendable {
+    private let _nodes: [GraphNode]
+    private let _links: [GraphLink]
+
+    public var nodes: [GraphNode] { _nodes }
+    public var links: [GraphLink] { _links }
+    public var isEmpty: Bool { _nodes.isEmpty && _links.isEmpty }
+
+    private enum CodingKeys: String, CodingKey {
+        case _nodes = "nodes"
+        case _links = "links"
+    }
+}
+
+// MARK: - Raw documents (GET /api/v1/doc, and nested in /timeline)
+
+/// One raw aglog document, aglog-schema field names verbatim (spec §3.2).
+///
+/// Every field except `@id` / `@type` is optional on the wire: the payload shape depends
+/// on the document class. Required Set-valued fields always appear as arrays (possibly
+/// empty); the `actors` set is never empty (spec §3.2).
+public struct AglogDocument: Decodable, Hashable, Sendable {
+    private let _id: String
+    private let _type: String
+
+    // Enumerated aglog schema fields (spec §3.2 field list) — verbatim names.
+    private let _kind: String?
+    private let _summary: String?
+    private let _at: String?
+    private let _session: String?
+    private let _mentions: [String]?
+    private let _produced: [String]?
+    private let _relatedTo: [String]?
+    private let _partOf: String?
+    private let _statement: String?
+    private let _detail: String?
+    private let _discoveredIn: String?
+    private let _about: [String]?
+    private let _supersedes: String?
+    private let _label: String?
+    private let _path: String?
+    private let _name: String?
+    private let _description: String?
+    private let _status: String?
+    private let _startedAt: String?
+    private let _endedAt: String?
+    private let _cwd: String?
+    private let _actor: String?
+    private let _actors: [String]?
+    private let _actorType: String?
+    private let _project: String?
+    private let _remote: String?
+    private let _repository: String?
+    private let _repositories: [String]?
+    private let _model: String?
+    private let _provider: String?
+    private let _parent: String?
+    private let _outcome: String?
+    private let _commit: String?
+
+    public var id: String { _id }
+    public var type: String { _type }
+    public var kind: String? { _kind }
+    public var summary: String? { _summary }
+    public var at: String? { _at }
+    public var session: String? { _session }
+    public var mentions: [String]? { _mentions }
+    public var produced: [String]? { _produced }
+    public var relatedTo: [String]? { _relatedTo }
+    public var partOf: String? { _partOf }
+    public var statement: String? { _statement }
+    public var detail: String? { _detail }
+    public var discoveredIn: String? { _discoveredIn }
+    public var about: [String]? { _about }
+    public var supersedes: String? { _supersedes }
+    public var label: String? { _label }
+    public var path: String? { _path }
+    public var name: String? { _name }
+    public var description: String? { _description }
+    public var status: String? { _status }
+    public var startedAt: String? { _startedAt }
+    public var endedAt: String? { _endedAt }
+    public var cwd: String? { _cwd }
+    public var actor: String? { _actor }
+    public var actors: [String]? { _actors }
+    public var actorType: String? { _actorType }
+    public var project: String? { _project }
+    public var remote: String? { _remote }
+    public var repository: String? { _repository }
+    public var repositories: [String]? { _repositories }
+    public var model: String? { _model }
+    public var provider: String? { _provider }
+    public var parent: String? { _parent }
+    public var outcome: String? { _outcome }
+    public var commit: String? { _commit }
+
+    private enum CodingKeys: String, CodingKey {
+        case _id = "@id"
+        case _type = "@type"
+        case _kind = "kind"
+        case _summary = "summary"
+        case _at = "at"
+        case _session = "session"
+        case _mentions = "mentions"
+        case _produced = "produced"
+        case _relatedTo = "related_to"
+        case _partOf = "part_of"
+        case _statement = "statement"
+        case _detail = "detail"
+        case _discoveredIn = "discovered_in"
+        case _about = "about"
+        case _supersedes = "supersedes"
+        case _label = "label"
+        case _path = "path"
+        case _name = "name"
+        case _description = "description"
+        case _status = "status"
+        case _startedAt = "started_at"
+        case _endedAt = "ended_at"
+        case _cwd = "cwd"
+        case _actor = "actor"
+        case _actors = "actors"
+        case _actorType = "actor_type"
+        case _project = "project"
+        case _remote = "remote"
+        case _repository = "repository"
+        case _repositories = "repositories"
+        case _model = "model"
+        case _provider = "provider"
+        case _parent = "parent"
+        case _outcome = "outcome"
+        case _commit = "commit"
+    }
+}
+
+// MARK: - Projects (GET /api/v1/projects)
+
+public struct ProjectSummary: Decodable, Hashable, Sendable {
+    private let _id: String
+    private let _name: String
+
+    public var id: String { _id }
+    public var name: String { _name }
+
+    private enum CodingKeys: String, CodingKey {
+        case _id = "id"
+        case _name = "name"
+    }
+}
+
+// MARK: - Timeline (GET /api/v1/timeline)
+
+/// Structured workstream data; same collection semantics as `/workstream` (spec §3.2).
+public struct Timeline: Decodable, Hashable, Sendable {
+    private let _project: AglogDocument
+    private let _sessions: [AglogDocument]
+    private let _activities: [AglogDocument]
+    private let _knowledge: [AglogDocument]
+
+    public var project: AglogDocument { _project }
+    public var sessions: [AglogDocument] { _sessions }
+    public var activities: [AglogDocument] { _activities }
+    public var knowledge: [AglogDocument] { _knowledge }
+
+    private enum CodingKeys: String, CodingKey {
+        case _project = "project"
+        case _sessions = "sessions"
+        case _activities = "activities"
+        case _knowledge = "knowledge"
+    }
+}
+
+// MARK: - Review (GET /api/v1/review)
+
+/// Review finding kind (spec §3.2 — normative 5 kinds). Tolerant of unknown values:
+/// the set has grown additively (`activity_without_outcome` was added pre-client-phase),
+/// so an unrecognized kind decodes to `.unknown` instead of throwing.
+public enum FindingKind: Hashable, Sendable, Decodable {
+    case orphanConcept
+    case knowledgeWithoutConcepts
+    case activityWithoutMentions
+    case activityWithoutOutcome
+    case staleProject
+    case unknown(String)
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = FindingKind(rawValue: raw)
+    }
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "orphan_concept": self = .orphanConcept
+        case "knowledge_without_concepts": self = .knowledgeWithoutConcepts
+        case "activity_without_mentions": self = .activityWithoutMentions
+        case "activity_without_outcome": self = .activityWithoutOutcome
+        case "stale_project": self = .staleProject
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawName: String {
+        switch self {
+        case .orphanConcept: "orphan_concept"
+        case .knowledgeWithoutConcepts: "knowledge_without_concepts"
+        case .activityWithoutMentions: "activity_without_mentions"
+        case .activityWithoutOutcome: "activity_without_outcome"
+        case .staleProject: "stale_project"
+        case .unknown(let value): value
+        }
+    }
+}
+
+public struct ReviewFinding: Decodable, Hashable, Sendable {
+    private let _kind: FindingKind
+    private let _subject: String
+    private let _label: String
+    private let _hint: String
+    private let _suggestedPredicate: String?
+    private let _suggestedObject: String?
+    private let _severity: String
+
+    public var kind: FindingKind { _kind }
+    public var subject: String { _subject }
+    public var label: String { _label }
+    /// Verbatim per spec §3.2; clients render it as-is.
+    public var hint: String { _hint }
+    /// Raw predicate string from the wire; pre-fill value, `nil` when the server cannot pre-fill.
+    public var suggestedPredicateRaw: String? { _suggestedPredicate }
+    /// Typed view of `suggestedPredicateRaw` — `nil` for unknown or absent values.
+    public var suggestedPredicate: LinkRel? {
+        _suggestedPredicate.flatMap { LinkRel(rawValue: $0) }
+    }
+    public var suggestedObject: String? { _suggestedObject }
+    /// Currently always `"info"`; kept as a raw string (reserved for future triage, spec §3.2).
+    public var severity: String { _severity }
+
+    private enum CodingKeys: String, CodingKey {
+        case _kind = "kind"
+        case _subject = "subject"
+        case _label = "label"
+        case _hint = "hint"
+        case _suggestedPredicate = "suggested_predicate"
+        case _suggestedObject = "suggested_object"
+        case _severity = "severity"
+    }
+}
+
+public struct ReviewCounts: Decodable, Hashable, Sendable {
+    private let _projects: Int
+    private let _sessions: Int
+    private let _activities: Int
+    private let _knowledge: Int
+    private let _concepts: Int
+
+    public var projects: Int { _projects }
+    public var sessions: Int { _sessions }
+    public var activities: Int { _activities }
+    public var knowledge: Int { _knowledge }
+    public var concepts: Int { _concepts }
+
+    private enum CodingKeys: String, CodingKey {
+        case _projects = "projects"
+        case _sessions = "sessions"
+        case _activities = "activities"
+        case _knowledge = "knowledge"
+        case _concepts = "concepts"
+    }
+}
+
+public struct ReviewReport: Decodable, Hashable, Sendable {
+    private let _generatedAt: String
+    private let _windowDays: Int
+    private let _counts: ReviewCounts
+    private let _conceptUsage: [String: Int]
+    private let _findings: [ReviewFinding]
+
+    /// RFC 3339 generation timestamp, verbatim.
+    public var generatedAt: String { _generatedAt }
+    public var windowDays: Int { _windowDays }
+    public var counts: ReviewCounts { _counts }
+    public var conceptUsage: [String: Int] { _conceptUsage }
+    public var findings: [ReviewFinding] { _findings }
+
+    private enum CodingKeys: String, CodingKey {
+        case _generatedAt = "generated_at"
+        case _windowDays = "window_days"
+        case _counts = "counts"
+        case _conceptUsage = "concept_usage"
+        case _findings = "findings"
+    }
+}
+
+// MARK: - Link (POST /api/v1/link — the only write endpoint)
+
+public struct LinkRequest: Encodable, Hashable, Sendable {
+    public let subject: String
+    public let predicate: LinkRel
+    public let object: String
+    /// Optional; defaults server-side when omitted (spec §3.2).
+    public let author: String?
+
+    public init(subject: String, predicate: LinkRel, object: String, author: String? = nil) {
+        self.subject = subject
+        self.predicate = predicate
+        self.object = object
+        self.author = author
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case subject
+        case predicate
+        case object
+        case author
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(subject, forKey: .subject)
+        try container.encode(predicate, forKey: .predicate)
+        try container.encode(object, forKey: .object)
+        try container.encodeIfPresent(author, forKey: .author)
+    }
+}
+
+public enum LinkOutcome: String, Decodable, Hashable, Sendable {
+    case linked
+    case alreadyLinked = "already_linked"
+}
+
+public struct LinkResponse: Decodable, Hashable, Sendable {
+    private let _result: LinkOutcome
+
+    public var result: LinkOutcome { _result }
+
+    private enum CodingKeys: String, CodingKey {
+        case _result = "result"
+    }
+}

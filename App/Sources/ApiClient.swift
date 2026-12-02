@@ -1,0 +1,136 @@
+import Foundation
+
+/// URLSession-based client for the aglog Desktop API v1 (spec §3).
+///
+/// - Bearer auth: sends `Authorization: Bearer <token>` whenever a token is configured;
+///   401 is surfaced as `AglogAPIError(code: .unauthorized)` (a configuration error per §3.1).
+/// - Errors: non-2xx bodies are decoded as the JSON error envelope and re-thrown as
+///   `AglogAPIError` (message verbatim). Bodies that are *not* the envelope (unmatched
+///   paths / unsupported methods return plain-text mux defaults, §3.1) become
+///   `AglogHTTPError` — the client never relies on those bodies.
+/// - No third-party dependencies; `URLSession` + stdlib only (M1 constraint).
+public final class ApiClient: AglogServicing {
+    public let baseURL: URL
+    public let token: String?
+    private let session: URLSession
+    private let decoder: JSONDecoder
+
+    public init(baseURL: URL, token: String? = nil, session: URLSession = .shared) {
+        self.baseURL = baseURL
+        self.token = token
+        self.session = session
+        self.decoder = JSONDecoder()
+    }
+
+    // MARK: AglogServicing
+
+    public func meta() async throws -> Meta {
+        try await get("meta")
+    }
+
+    public func graph(days: Int?, project: String?) async throws -> GraphPayload {
+        try await get("graph", query: [
+            ("days", days.map(String.init)),
+            ("project", project),
+        ])
+    }
+
+    public func document(id: String) async throws -> AglogDocument {
+        try await get("doc", query: [("id", id)])
+    }
+
+    public func projects() async throws -> [ProjectSummary] {
+        try await get("projects")
+    }
+
+    public func timeline(project: String, days: Int?) async throws -> Timeline {
+        try await get("timeline", query: [
+            ("days", days.map(String.init)),
+            ("project", project),
+        ])
+    }
+
+    public func workstream(project: String, days: Int?) async throws -> Data {
+        try await getData("workstream", query: [
+            ("days", days.map(String.init)),
+            ("project", project),
+        ])
+    }
+
+    public func review(days: Int?) async throws -> ReviewReport {
+        try await get("review", query: [("days", days.map(String.init))])
+    }
+
+    public func link(_ request: LinkRequest) async throws -> LinkResponse {
+        let body = try JSONEncoder().encode(request)
+        let (data, http) = try await perform(method: "POST", path: "link", body: body)
+        try Self.throwIfError(data: data, status: http.statusCode)
+        return try decoder.decode(LinkResponse.self, from: data)
+    }
+
+    // MARK: - Internals
+
+    private func get<T: Decodable>(_ path: String, query: [(String, String?)] = []) async throws -> T {
+        let (data, http) = try await perform(method: "GET", path: path, query: query)
+        try Self.throwIfError(data: data, status: http.statusCode)
+        return try decoder.decode(T.self, from: data)
+    }
+
+    private func getData(_ path: String, query: [(String, String?)]) async throws -> Data {
+        let (data, http) = try await perform(method: "GET", path: path, query: query)
+        try Self.throwIfError(data: data, status: http.statusCode)
+        return data
+    }
+
+    private func perform(
+        method: String,
+        path: String,
+        query: [(String, String?)] = [],
+        body: Data? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
+        guard var components = URLComponents(
+            url: baseURL.appending(path: "api/v1/\(path)"),
+            resolvingAgainstBaseURL: false
+        ) else {
+            throw URLError(.badURL)
+        }
+        let queryItems = query.compactMap { name, value -> URLQueryItem? in
+            value.map { URLQueryItem(name: name, value: $0) }
+        }
+        if !queryItems.isEmpty { components.queryItems = queryItems }
+
+        guard let url = components.url else {
+            throw URLError(.badURL)
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if let token {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return (data, http)
+    }
+
+    /// Maps a non-2xx response to `AglogAPIError` (decoded envelope) or `AglogHTTPError`
+    /// (no envelope — §3.1 mux defaults). No-op for 2xx.
+    static func throwIfError(data: Data, status: Int) throws {
+        guard !(200...299).contains(status) else { return }
+        if let envelope = try? JSONDecoder().decode(APIErrorEnvelope.self, from: data) {
+            throw AglogAPIError(
+                code: envelope.code,
+                message: envelope.message,
+                httpStatusCode: status
+            )
+        }
+        throw AglogHTTPError(httpStatusCode: status)
+    }
+}

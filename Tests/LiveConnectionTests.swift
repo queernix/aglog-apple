@@ -1,0 +1,423 @@
+import Testing
+import Foundation
+import Darwin
+@testable import Aglog
+
+/// LIVE connection tests (spec §6.3 M1 acceptance: "status indicator flips when
+/// `aglog serve` starts/stops" + real endpoint hits).
+///
+/// Spins up a REAL server: locates the `aglog` binary (FR-18 probe), provisions a
+/// THROWAWAY TerminusDB database (`aglog_test_apple_m1` — never `agentlog`, which is
+/// production), writes a small session/activity/knowledge corpus, starts
+/// `aglog serve --token …` as a child process on a test port, exercises every
+/// endpoint through the typed `ApiClient`, asserts the 401/404/400 error envelopes,
+/// then tears down (stop serve, force-delete the throwaway DB, remove the temp dir).
+///
+/// CI-safety (mirrors the core repo's `t.Skip` discipline): when the `aglog` binary,
+/// TerminusDB, or the test port are unavailable, these tests SKIP (print a reason and
+/// pass vacuously) rather than fail.
+@MainActor
+@Suite("Live server connection", .serialized)
+struct LiveConnectionTests {
+    static let servePort = 18787
+    static let database = "aglog_test_apple_m1"
+
+    // MARK: - Fixture
+
+    struct Provisioned: Sendable {
+        let activityID: String
+        let knowledgeID: String
+    }
+
+    enum FixtureError: Error, CustomStringConvertible {
+        case cli(String)
+        case serveStart
+
+        var description: String {
+            switch self {
+            case .cli(let message): "aglog CLI failed: \(message)"
+            case .serveStart: "aglog serve did not come up in time"
+            }
+        }
+    }
+
+    @MainActor
+    final class LiveServerFixture {
+        let binaryURL: URL
+        let servePort: Int
+        let serverToken: String
+        let database: String
+        let workDirectory: URL
+        private(set) var serveProcess: Process?
+
+        init(binaryURL: URL, servePort: Int, database: String) throws {
+            self.binaryURL = binaryURL
+            self.servePort = servePort
+            self.serverToken = UUID().uuidString
+            self.database = database
+            self.workDirectory = FileManager.default.temporaryDirectory
+                .appending(path: "aglog-live-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(
+                at: workDirectory, withIntermediateDirectories: true
+            )
+        }
+
+        var serveURL: URL { URL(string: "http://127.0.0.1:\(servePort)")! }
+
+        /// Point every child process at the throwaway DB — NEVER the production DB.
+        var childEnvironment: [String: String] {
+            var env = ProcessInfo.processInfo.environment
+            env["AGLOG_URL"] = "http://127.0.0.1:6363"
+            env["AGLOG_USER"] = "admin"
+            env["AGLOG_KEY"] = "root"
+            env["AGLOG_ACCOUNT"] = "admin"
+            env["AGLOG_DB"] = database
+            return env
+        }
+
+        // MARK: CLI + process plumbing
+
+        @discardableResult
+        func runCLI(_ arguments: String...) throws -> String {
+            let process = Process()
+            process.executableURL = binaryURL
+            process.arguments = arguments
+            process.currentDirectoryURL = workDirectory
+            process.environment = childEnvironment
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            process.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let output = String(decoding: data, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard process.terminationStatus == 0 else {
+                throw FixtureError.cli("aglog \(arguments.first ?? "") → status \(process.terminationStatus): \(output)")
+            }
+            print("[live] aglog \(arguments.joined(separator: " ")) → \(output)")
+            return output
+        }
+
+        func provision() throws -> Provisioned {
+            _ = try runCLI("init")
+            _ = try runCLI(
+                "session", "start", "--actor", "hermes",
+                "--project", "Aglog Apple M1",
+                "--summary", "M1 live connection test"
+            )
+            // Logged WITHOUT --outcome on purpose: the review pass asserts the
+            // activity_without_outcome finding against this activity.
+            let activityID = try runCLI(
+                "log", "--kind", "implement",
+                "--summary", "built the typed API client",
+                "--mentions", "sacct,swift"
+            )
+            let knowledgeID = try runCLI(
+                "know", "Swift Testing decodes all 13 vendored fixtures",
+                "--about", "sacct"
+            )
+            return Provisioned(activityID: activityID, knowledgeID: knowledgeID)
+        }
+
+        func startServe() throws {
+            let process = Process()
+            process.executableURL = binaryURL
+            process.arguments = ["serve", "--port", String(servePort), "--token", serverToken]
+            process.currentDirectoryURL = workDirectory
+            process.environment = childEnvironment
+            try process.run()
+            serveProcess = process
+            print("[live] aglog serve started on port \(servePort) (pid \(process.processIdentifier))")
+        }
+
+        func waitForServe(maxSeconds: Int = 10) async throws {
+            let client = ApiClient(baseURL: serveURL, token: serverToken)
+            let deadline = Date().addingTimeInterval(TimeInterval(maxSeconds))
+            while Date() < deadline {
+                if (try? await client.meta()) != nil { return }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            throw FixtureError.serveStart
+        }
+
+        func stopServe() {
+            guard let process = serveProcess else { return }
+            if process.isRunning { process.terminate() }
+            let deadline = Date().addingTimeInterval(5)
+            while process.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+            serveProcess = nil
+            print("[live] aglog serve stopped")
+        }
+
+        // MARK: TerminusDB side
+
+        /// Async HTTP status helper (nil = connection failed / timed out).
+        private func statusCode(
+            _ url: URL, method: String = "GET", timeout: TimeInterval = 4
+        ) async -> Int? {
+            var request = URLRequest(url: url)
+            request.httpMethod = method
+            request.timeoutInterval = timeout
+            request.setValue(
+                "Basic " + Data("admin:root".utf8).base64EncodedString(),
+                forHTTPHeaderField: "Authorization"
+            )
+            guard let (_, response) = try? await URLSession.shared.data(for: request),
+                  let http = response as? HTTPURLResponse else { return nil }
+            return http.statusCode
+        }
+
+        func terminusDBIsUp() async -> Bool {
+            let status = await statusCode(
+                URL(string: "http://127.0.0.1:6363/api/info")!
+            )
+            print("[live] TerminusDB /api/info → HTTP \(status.map(String.init) ?? "unreachable")")
+            return status == 200
+        }
+
+        /// True when nothing is listening on the serve port (a refused connect).
+        func servePortIsFree() async -> Bool {
+            var request = URLRequest(url: serveURL.appending(path: "api/v1/meta"))
+            request.timeoutInterval = 1
+            let gotResponse = (try? await URLSession.shared.data(for: request)) != nil
+            if gotResponse { print("[live] port \(servePort) is already in use") }
+            return !gotResponse
+        }
+
+        /// Force-deletes the throwaway DB (safe on a missing DB).
+        @discardableResult
+        func deleteDatabase() async -> Int? {
+            var components = URLComponents(
+                url: URL(string: "http://127.0.0.1:6363/api/db/admin/\(database)")!,
+                resolvingAgainstBaseURL: false
+            )!
+            components.queryItems = [URLQueryItem(name: "force", value: "true")]
+            let status = await statusCode(components.url!, method: "DELETE", timeout: 10)
+            print("[live] TerminusDB delete \(database)?force=true → HTTP \(status.map(String.init) ?? "unreachable")")
+            return status
+        }
+
+        func teardown() async {
+            stopServe()
+            _ = await deleteDatabase()
+            try? FileManager.default.removeItem(at: workDirectory)
+        }
+    }
+
+    /// Runs `body` against a fresh throwaway server, with best-effort teardown on all
+    /// paths. Skips (returns) when live prerequisites are unavailable.
+    static func withLiveServer(
+        _ body: (LiveServerFixture, Provisioned) async throws -> Void
+    ) async throws {
+        guard let binaryURL = ServerBinaryLocator.locate() else {
+            print("[live] SKIPPED: no `aglog` binary found (FR-18 probe)")
+            return
+        }
+        print("[live] binary: \(binaryURL.path)")
+        let fixture = try LiveServerFixture(
+            binaryURL: binaryURL, servePort: servePort, database: database
+        )
+        guard await fixture.terminusDBIsUp() else {
+            print("[live] SKIPPED: TerminusDB is not running at http://127.0.0.1:6363")
+            return
+        }
+        guard await fixture.servePortIsFree() else {
+            print("[live] SKIPPED: port \(servePort) is in use")
+            return
+        }
+        defer { fixture.stopServe() } // safety net for pre-teardown throws
+        _ = await fixture.deleteDatabase() // self-heal a leaked throwaway DB, if any
+        let provisioned = try fixture.provision()
+        try fixture.startServe()
+        try await fixture.waitForServe()
+        do {
+            try await body(fixture, provisioned)
+        } catch {
+            await fixture.teardown()
+            throw error
+        }
+        await fixture.teardown()
+    }
+
+    // MARK: - Tests
+
+    @Test("Live endpoints: 200s via the typed client + 401/404/400 error envelopes")
+    func liveEndpointsRespondThroughTheTypedClient() async throws {
+        var evidence: [String: String] = [:]
+
+        try await Self.withLiveServer { fixture, provisioned in
+            let client = ApiClient(baseURL: fixture.serveURL, token: fixture.serverToken)
+            let tokenless = ApiClient(baseURL: fixture.serveURL, token: nil)
+
+            // 1. meta → 200 (with bearer token).
+            let meta = try await client.meta()
+            #expect(meta.product == "aglog")
+            #expect(meta.api == 1)
+            #expect(meta.isUp == true)
+            #expect(meta.database == "admin/\(fixture.database)")
+            evidence["GET /meta (token)"] = "200 product=\(meta.product) api=\(meta.api) db=\(meta.database)"
+
+            // 2. meta without token → 401 unauthorized envelope (§3.1: configuration error).
+            do {
+                _ = try await tokenless.meta()
+                Issue.record("Expected 401 without bearer token")
+            } catch let error as AglogAPIError {
+                #expect(error.code == .unauthorized)
+                #expect(error.httpStatusCode == 401)
+                #expect(error.message == "missing or invalid bearer token")
+                evidence["GET /meta (no token)"] = "401 unauthorized (envelope decoded, message verbatim)"
+            }
+
+            // 3. graph → 200, typed nodes/links.
+            let graph = try await client.graph(days: nil, project: nil)
+            let projectNode = graph.nodes.first { $0.id == "Project/aglog-apple-m1" }
+            #expect(projectNode?.type == .project)
+            #expect(graph.nodes.contains { $0.id == "Actor/hermes" })
+            #expect(graph.nodes.contains { $0.id == "Concept/sacct" })
+            #expect(graph.nodes.contains { $0.id == "Concept/swift" })
+            // Single activity attributed solely to the session primary → NO `actors`
+            // link may render (§3.2 deviation-edge rule).
+            #expect(!graph.links.contains { $0.rel == .actors })
+            evidence["GET /graph"] = "200 nodes=\(graph.nodes.count) links=\(graph.links.count)"
+
+            // 4. projects → 200, sorted array.
+            let projects = try await client.projects()
+            #expect(projects.map(\.id) == ["Project/aglog-apple-m1"])
+            evidence["GET /projects"] = "200 \(projects.map(\.id))"
+
+            // 5. doc (existing) → 200, raw schema fields verbatim.
+            let concept = try await client.document(id: "Concept/sacct")
+            #expect(concept.type == "Concept")
+            #expect(concept.label == "sacct")
+            evidence["GET /doc?id=Concept/sacct"] = "200 type=\(concept.type) label=\(concept.label ?? "")"
+
+            // 6. doc (missing) → 404 not_found envelope (the M1-spec'd error case).
+            do {
+                _ = try await client.document(id: "Concept/missing")
+                Issue.record("Expected 404 for Concept/missing")
+            } catch let error as AglogAPIError {
+                #expect(error.code == .notFound)
+                #expect(error.httpStatusCode == 404)
+                #expect(error.message == "Concept/missing not found")
+                evidence["GET /doc?id=Concept/missing"] = "404 not_found (message verbatim)"
+            }
+
+            // 7. timeline → 200, raw docs sorted, sets present.
+            let timeline = try await client.timeline(project: "Project/aglog-apple-m1", days: nil)
+            #expect(timeline.project.id == "Project/aglog-apple-m1")
+            #expect(timeline.sessions.count == 1)
+            #expect(timeline.activities.map(\.id) == [provisioned.activityID])
+            #expect(timeline.activities[0].outcome == nil) // logged without --outcome
+            #expect(timeline.activities[0].mentions?.contains("Concept/sacct") == true)
+            #expect(timeline.knowledge.map(\.id) == [provisioned.knowledgeID])
+            #expect(timeline.knowledge[0].discoveredIn == provisioned.activityID)
+            evidence["GET /timeline?project=Project/aglog-apple-m1"] =
+                "200 sessions=\(timeline.sessions.count) activities=\(timeline.activities.count) knowledge=\(timeline.knowledge.count)"
+
+            // 8. workstream → canonical markdown bytes.
+            let markdown = try await client.workstream(project: "Project/aglog-apple-m1", days: nil)
+            let text = String(decoding: markdown, as: UTF8.self)
+            #expect(text.hasPrefix("# Workstream: Aglog Apple M1"))
+            #expect(text.contains(provisioned.activityID))
+            #expect(text.contains("- [\(provisioned.knowledgeID)]"))
+            evidence["GET /workstream"] = "200 text/markdown bytes=\(markdown.count)"
+
+            // 9. review (days omitted → server default 7, spec §3.2).
+            let review = try await client.review(days: nil)
+            #expect(review.windowDays == 7)
+            #expect(review.counts.projects == 1)
+            #expect(review.counts.activities == 1)
+            let outcomeless = review.findings.first {
+                $0.kind == .activityWithoutOutcome && $0.subject == provisioned.activityID
+            }
+            #expect(outcomeless != nil)
+            #expect(outcomeless?.suggestedPredicate == nil)
+            evidence["GET /review"] = "200 window_days=\(review.windowDays) findings=\(review.findings.count)"
+
+            // 10. POST /link → 200 `linked`, then `already_linked` on repeat (Set dedupe).
+            let linkRequest = LinkRequest(
+                subject: provisioned.knowledgeID,
+                predicate: .about,
+                object: "Concept/swift",
+                author: "m1-live-test"
+            )
+            let first = try await client.link(linkRequest)
+            #expect(first.result == .linked)
+            let second = try await client.link(linkRequest)
+            #expect(second.result == .alreadyLinked)
+            evidence["POST /link (about → Concept/swift)"] =
+                "200 linked, then already_linked (Set dedupe)"
+
+            // 11. POST /link with an out-of-whitelist predicate → 400
+            // predicate_not_allowed envelope. The typed client cannot express this;
+            // go through URLSession so the live envelope shape stays honest.
+            var rawRequest = URLRequest(url: fixture.serveURL.appending(path: "api/v1/link"))
+            rawRequest.httpMethod = "POST"
+            rawRequest.setValue("Bearer \(fixture.serverToken)", forHTTPHeaderField: "Authorization")
+            rawRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            rawRequest.httpBody = try JSONSerialization.data(withJSONObject: [
+                "subject": provisioned.activityID,
+                "predicate": "hates",
+                "object": "Concept/sacct",
+            ])
+            let (rawData, rawResponse) = try await URLSession.shared.data(for: rawRequest)
+            let rawHTTP = try #require(rawResponse as? HTTPURLResponse)
+            #expect(rawHTTP.statusCode == 400)
+            let envelope = try JSONDecoder().decode(APIErrorEnvelope.self, from: rawData)
+            #expect(envelope.code == .predicateNotAllowed)
+            #expect(envelope.message.contains("\"hates\""))
+            #expect(envelope.message.contains("allowed:"))
+            evidence["POST /link (predicate hates)"] = "400 predicate_not_allowed (envelope decoded)"
+
+            // Persist the evidence file for the M1 report.
+            let path = URL(fileURLWithPath: "/tmp/aglog-m1-live-evidence.json")
+            let payload = try JSONSerialization.data(
+                withJSONObject: ["database": fixture.database, "endpoints": evidence],
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            try payload.write(to: path)
+            print("[live] evidence written to \(path.path)")
+        }
+    }
+
+    @Test("FR-17: AppModel flips connected → disconnected when serve stops")
+    func appModelConnectionStateFlipsWithServerLifecycle() async throws {
+        try await Self.withLiveServer { fixture, _ in
+            let suiteName = "aglog-m1-flip-test"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let keychainService = "edu.upenn.parcc.aglog.tests"
+            defer { KeychainStore.delete(service: keychainService, account: "bearer-token") }
+
+            let config = AppConfig(defaults: defaults, keychainService: keychainService)
+            config.baseURLString = "http://127.0.0.1:\(fixture.servePort)"
+            config.token = fixture.serverToken
+            let model = AppModel(config: config)
+
+            // Freshly launched app state: idle.
+            #expect(model.state == .idle)
+
+            // Server up → probe flips to connected with live meta.
+            await model.probeOnce()
+            #expect(model.state == .connected)
+            #expect(model.meta?.database == "admin/\(fixture.database)")
+            #expect(model.meta?.isUp == true)
+            print("[live] AppModel → connected (meta database \(model.meta?.database ?? "?"))")
+
+            // Server down → probe flips to disconnected with a surfaced error (FR-17:
+            // no crash, view state preserved, Reconnect available).
+            fixture.stopServe()
+            await model.probeOnce()
+            #expect(model.state == .disconnected)
+            #expect(model.meta == nil)
+            #expect(model.lastError != nil)
+            print("[live] AppModel → disconnected (\(model.lastError ?? "?"))")
+        }
+    }
+}
