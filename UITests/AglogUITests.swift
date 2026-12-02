@@ -1,0 +1,352 @@
+import XCTest
+
+/// M2.8 THE MACHINE'S EYES: XCUI geometry gates over the live app.
+///
+/// Three rounds of unit/seam fixes stayed green while the live user reported
+/// the same pan + toolbar symptoms — the tests drove seams, not the real
+/// gesture/layout system. These UI tests drive the REAL app: launch +
+/// connect through Settings, then assert the machine-measurable geometry
+/// versions of the user's thrice-reported bugs:
+///
+/// (a) LAUNCH + CONNECT — launch, type URL + bearer token into Settings
+///     (headless Keychain save may surface `tokenStoreError` OSStatus
+///     -60008 BY DESIGN — the client still configures from the in-memory
+///     token), and assert the graph becomes populated.
+/// (b) TOOLBAR/INSPECTOR OVERLAP — with the inspector presented, NO toolbar
+///     item's frame intersects the inspector panel's frame.
+/// (c) SEARCH SWALLOWING — the search field's frame neither contains nor
+///     intersects the recenter / toggle-inspector buttons, and its width is
+///     bounded (it cannot grow to swallow neighbors).
+/// (d) SEARCH POSITION — the search field is the trailing-most toolbar item
+///     (its frame.maxX is the largest).
+/// (e) PAN REPRO — synthesized slow vs fast drags of the same displacement:
+///     the trace (`~/Library/Logs/aglog-trace.log`) must show the applied pan
+///     equal to the pointer displacement in BOTH cases (velocity-independent,
+///     mouse-anchored, absolute).
+final class AglogUITests: XCTestCase {
+    /// The app's server + auth facts (see the aglog-apple-client skill).
+    private static let baseURL = "http://127.0.0.1:8787"
+    private static let tokenFileURL = URL(fileURLWithPath: "/Volumes/Development/hermes-rw/aglog-apple/build/serve-token.txt")
+    private static let aglogBinary = "/Users/hermes/.local/bin/aglog"
+
+    private var app: XCUIApplication!
+    /// The server process THIS test spawned (a running instance is reused,
+    /// never owned or torn down by the test).
+    private var spawnedServer: Process?
+
+    // MARK: - Server lifecycle (the graph gates need live data)
+
+    /// A live `aglog serve` on 8787 with the repo's raw token. Reuses a
+    /// running instance; spawns one (and tears it down) otherwise.
+    private func ensureServerRunning() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = URL(string: "\(Self.baseURL)/api/v1/meta")!
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 2
+
+        if healthCheckSucceeds(request) { return }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: Self.aglogBinary)
+        process.arguments = ["serve", "--port", "8787", "--token", token]
+        try process.run()
+        spawnedServer = process
+
+        // Wait for the server to accept an authenticated /meta (≤ 10 s).
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if healthCheckSucceeds(request) { return }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        XCTFail("aglog serve on 8787 did not become healthy; the UI gates need live data")
+    }
+
+    /// Blocking probe (the test is already off the app's async paths).
+    private func healthCheckSucceeds(_ request: URLRequest) -> Bool {
+        var response: HTTPURLResponse?
+        let semaphore = DispatchSemaphore(value: 0)
+        let task = URLSession.shared.dataTask(with: request) { _, urlResponse, _ in
+            response = urlResponse as? HTTPURLResponse
+            semaphore.signal()
+        }
+        task.resume()
+        _ = semaphore.wait(timeout: .now() + 3)
+        return response?.statusCode == 200
+    }
+
+    override func setUp() {
+        continueAfterFailure = false
+        try? ensureServerRunning()
+        app = XCUIApplication()
+    }
+
+    override func tearDown() {
+        // Only the server WE spawned dies — a running instance stays.
+        if let process = spawnedServer, process.isRunning {
+            process.terminate()
+            spawnedServer = nil
+        }
+    }
+
+    // MARK: - Launch + connect + populate (gate a)
+
+    func testLaunchConnectAndGraphPopulates() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        app.launch()
+        try connectViaSettings(token: token)
+
+        // Populated graph = node accessibility buttons exist (NFR-4b).
+        let canvas = app.descendants(matching: .any)["graph.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30), "graph canvas must exist")
+        let nodeButton = canvas.descendants(matching: .button).firstMatch
+        XCTAssertTrue(
+            nodeButton.waitForExistence(timeout: 30),
+            "the graph must become populated after configuring URL + token"
+        )
+    }
+
+    /// Settings → base URL + token → back to the graph. The Keychain write
+    /// may fail headless (-60008) by design; the in-memory token still
+    /// reconfigures the client.
+    private func connectViaSettings(token: String) throws {
+        let appMenu = app.menuBars.menuBarItems["Aglog"]
+        XCTAssertTrue(appMenu.waitForExistence(timeout: 10), "menu bar must exist")
+        appMenu.click()
+        let settingsItem = appMenu.menuItems
+            .matching(NSPredicate(format: "label CONTAINS 'Settings'")).firstMatch
+        XCTAssertTrue(settingsItem.waitForExistence(timeout: 5), "Settings menu item must exist")
+        settingsItem.click()
+
+        let settingsWindow = app.windows.firstMatch
+        let baseURLField = settingsWindow.textFields["settings.baseURL"]
+        XCTAssertTrue(baseURLField.waitForExistence(timeout: 10), "Settings base URL field must exist")
+        baseURLField.click()
+        baseURLField.typeText("http://127.0.0.1:8787")
+
+        let tokenField = settingsWindow.secureTextFields["settings.token"]
+        XCTAssertTrue(tokenField.waitForExistence(timeout: 5), "Settings token field must exist")
+        tokenField.click()
+        tokenField.typeText(token)
+        // (A surfaced tokenStoreError here is EXPECTED headless.)
+
+        settingsWindow.typeKey("w", modifierFlags: [.command]) // close Settings
+        app.windows.firstMatch.click() // activate the main window
+
+        // The graph's fetch ran while disconnected (Settings-open retry
+        // covers it): drive the Retry that the failure state surfaces.
+        let retry = app.buttons["Retry"]
+        if retry.waitForExistence(timeout: 5) {
+            retry.click()
+        }
+    }
+
+    // MARK: - Toolbar geometry gates (b, c, d)
+
+    func testToolbarGeometryNoOverlapSearchTrailingAndBounded() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+        let canvas = app.descendants(matching: .any)["graph.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30), "graph canvas must exist")
+
+        // Present the inspector (the user's overlap report is WITH it open).
+        let toggle = app.buttons["toolbar.toggleInspector"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "toolbar toggle-inspector button must exist")
+        let inspector = app.descendants(matching: .any)["inspector.panel"]
+        if !inspector.exists {
+            toggle.click()
+        }
+        XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
+
+        let toolbarItems = [
+            ("toolbar.timeWindow", app.descendants(matching: .any)["toolbar.timeWindow"]),
+            ("toolbar.recenter", app.buttons["toolbar.recenter"]),
+            ("toolbar.toggleInspector", toggle),
+            ("toolbar.search", app.descendants(matching: .any)["toolbar.search"]),
+        ]
+        let inspectorFrame = inspector.firstMatch.frame
+
+        for (id, element) in toolbarItems {
+            XCTAssertTrue(element.exists, "\(id) must exist with the inspector presented")
+            let frame = element.firstMatch.frame
+            // Gate (b): no toolbar element intersects the inspector panel.
+            XCTAssertFalse(
+                frame.intersects(inspectorFrame),
+                "\(id) frame \(frame) overlaps the inspector panel \(inspectorFrame)"
+            )
+        }
+
+        // Gate (c): the search field cannot swallow or touch its neighbors.
+        let search = app.descendants(matching: .any)["toolbar.search"].firstMatch
+        let searchFrame = search.frame
+        XCTAssertTrue(
+            searchFrame.width > 0 && searchFrame.width <= 260,
+            "search field width \(searchFrame.width) must be bounded (≤ 260pt)"
+        )
+        for (id, element) in toolbarItems where id != "toolbar.search" {
+            let frame = element.firstMatch.frame
+            XCTAssertFalse(
+                searchFrame.intersects(frame),
+                "search field \(searchFrame) swallows \(id) \(frame)"
+            )
+        }
+
+        // Gate (d): the search field is the trailing-most toolbar item.
+        for (id, element) in toolbarItems where id != "toolbar.search" {
+            XCTAssertLessThanOrEqual(
+                element.firstMatch.frame.maxX,
+                searchFrame.maxX + 1,
+                "\(id) extends past the search field — search must be the far-right item"
+            )
+        }
+    }
+
+    // MARK: - Pan repro attempt (gate e)
+
+    /// Synthesized fast vs slow drags of the same displacement: the applied
+    /// pan (read from the trace the app writes) must equal the pointer
+    /// displacement in BOTH cases — mouse-anchored and absolute at any event
+    /// rate. The trace is the same evidence file the live user reproduces
+    /// into, so a failure here is the deterministic local form of the user's
+    /// report.
+    func testPanAppliedEqualsPointerDisplacementFastAndSlow() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+        let canvas = app.descendants(matching: .any)["graph.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30), "graph canvas must exist")
+
+        let traceStart = currentTraceSequence()
+
+        // Re-center so both drags start from the same view.
+        let recenter = app.buttons["toolbar.recenter"]
+        if recenter.exists { recenter.click() }
+
+        let displacement = CGSize(width: 180, height: 90)
+        try performDrag(on: canvas, displacement: displacement, velocity: .slow)
+        try assertLastPanAppliedDisplacement(displacement, since: traceStart, label: "slow")
+
+        if recenter.exists { recenter.click() }
+        try performDrag(on: canvas, displacement: displacement, velocity: .fast)
+        try assertLastPanAppliedDisplacement(displacement, since: traceStart, label: "fast")
+    }
+
+    /// One synthesized drag across the canvas with a chosen velocity.
+    private func performDrag(on element: XCUIElement, displacement: CGSize, velocity: XCUIGestureVelocity) throws {
+        let frame = element.firstMatch.frame
+        // Start low-left inside the canvas (normalized offsets are relative
+        // to the canvas frame), away from dense graph centers.
+        let start = element.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.82))
+        let end = element.coordinate(
+            withNormalizedOffset: CGVector(
+                dx: 0.18 + displacement.width / max(frame.width, 1),
+                dy: 0.82 + displacement.height / max(frame.height, 1)
+            )
+        )
+        start.press(forDuration: 0.15, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0.1)
+        Thread.sleep(forTimeInterval: 0.5) // let the last events land in the trace
+    }
+
+    /// Read the trace and verify the most recent drag applied exactly its
+    /// pointer displacement (mouse-anchored, absolute, velocity-independent).
+    /// Honest failure modes: a node-classified drag or a missing trace is
+    /// reported as the finding, not waved through.
+    private func assertLastPanAppliedDisplacement(
+        _ displacement: CGSize,
+        since sequence: Int,
+        label: String
+    ) throws {
+        let lines = try traceLines(since: sequence)
+        let classifications = lines.filter { $0.contains("ev=drag_classify") }
+        let lastClassify = classifications.last
+        let lastEnd = lines.filter { $0.contains("ev=drag_end") }.last
+
+        guard let classify = lastClassify, let end = lastEnd else {
+            XCTFail("\(label): no drag_classify/drag_end landed in the trace — the synthesized drag did not reach the canvas gesture path: \(lines.suffix(6))")
+            return
+        }
+        let decision = field("decision", in: classify) ?? "?"
+        guard decision == "pan" else {
+            XCTFail(
+                "\(label): the synthesized drag classified as '\(decision)' (hit=\(field("hit", in: classify) ?? "?")) "
+                    + "— evidence recorded; choose an emptier canvas point or treat as node-capture evidence"
+            )
+            return
+        }
+        _ = end
+
+        // The applied pan = last drag_pan 'after' pan − the classify-time
+        // 'before' pan; it must equal the pointer displacement.
+        let panEvents = lines.filter { $0.contains("ev=drag_pan") }
+        guard let first = panEvents.first, let last = panEvents.last else {
+            XCTFail("\(label): no drag_pan events in the trace — the pan branch never applied")
+            return
+        }
+        let before = panValue(field: "before", in: first)
+        let after = panValue(field: "after", in: last)
+        guard let before, let after else {
+            XCTFail("\(label): drag_pan lines lack parseable before/after viewports: \(last)")
+            return
+        }
+        let applied = CGSize(width: after.width - before.width, height: after.height - before.height)
+        let tolerance: CGFloat = 8 // pointer-event rounding + the 4pt drag-slop start
+        XCTAssertLessThanOrEqual(
+            abs(applied.width - displacement.width), tolerance,
+            "\(label): applied pan width \(applied.width) != pointer displacement \(displacement.width)"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(applied.height - displacement.height), tolerance,
+            "\(label): applied pan height \(applied.height) != pointer displacement \(displacement.height)"
+        )
+    }
+
+    // MARK: - Trace plumbing
+
+    private var traceURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/aglog-trace.log")
+    }
+
+    /// Highest seq in the trace right now (drags after this are ours).
+    private func currentTraceSequence() -> Int {
+        guard let text = try? String(contentsOf: traceURL, encoding: .utf8) else { return 0 }
+        return text.split(separator: "\n").compactMap { line -> Int? in
+            guard let range = line.range(of: "seq=") else { return nil }
+            let rest = line[range.upperBound...].prefix { $0.isNumber }
+            return Int(rest)
+        }.max() ?? 0
+    }
+
+    private func traceLines(since sequence: Int) throws -> [String] {
+        let text = try String(contentsOf: traceURL, encoding: .utf8)
+        return text.split(separator: "\n").compactMap { line -> String? in
+            guard let range = line.range(of: "seq=") else { return nil }
+            let digits = line[range.upperBound...].prefix { $0.isNumber }
+            guard let seq = Int(digits), seq > sequence else { return nil }
+            return String(line)
+        }
+    }
+
+    /// `key=value` (single-token values only) from a trace line.
+    private func field(_ key: String, in line: String) -> String? {
+        guard let range = line.range(of: "\(key)=") else { return nil }
+        let rest = line[range.upperBound...]
+        return rest.prefix { !$0.isWhitespace }.description
+    }
+
+    /// The pan component of a `before=(scale=…,pan=(w=…,h=…))` trace value.
+    private func panValue(field key: String, in line: String) -> CGSize? {
+        guard let outer = field(key, in: line) else { return nil }
+        guard let panRange = outer.range(of: "pan=(w=") else { return nil }
+        let rest = outer[panRange.upperBound...]
+        let numbers = rest.split(whereSeparator: { ",)h".contains($0) }).compactMap { Double($0) }
+        guard numbers.count >= 2 else { return nil }
+        return CGSize(width: numbers[0], height: numbers[1])
+    }
+}

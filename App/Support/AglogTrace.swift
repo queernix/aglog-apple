@@ -1,0 +1,141 @@
+import Foundation
+import CoreGraphics
+
+/// M2.8 EVIDENCE PASS: the always-on (debug-build) gesture/layout trace.
+///
+/// Three rounds of theory-driven fixes held against the live user's pan and
+/// toolbar reports while every unit/seam test stayed green — the tests drove
+/// seams the children built, not the wiring the app actually runs. This trace
+/// is the replacement evidence loop: every gesture event, every classification
+/// decision (with its hit-test inputs), every viewport mutation (with the
+/// source that caused it), and the real geometry of every toolbar item and
+/// the inspector panel land in `~/Library/Logs/aglog-trace.log` — one
+/// structured, parseable line per event, cheap enough to leave always-on in
+/// debug bundles. One live-user reproduction must convict or acquit without
+/// ambiguity.
+///
+/// Line format (stable, whitespace-separated `key=value` fields):
+/// `aglog seq=<n> t=<unix-millis> ev=<event> [src=<source>] key=value …`
+///
+/// Events:
+/// - `launch`            — bundle identity proof (which binary produced the log)
+/// - `drag_classify`     — the one-per-drag pan-vs-node decision, with the
+///                         hit-test inputs: pointer, zoom, nearest node's
+///                         distance vs drawn radius vs hit radius, node count
+/// - `drag_pan`          — one pan-classified DragGesture event: pointer,
+///                         cumulative translation, the viewport before/after
+/// - `drag_node`         — one node-drag event: id, pointer, target
+/// - `drag_end`          — gesture end (how the drag was classified overall)
+/// - `wheel`             — scroll-wheel event: delta, pointer, ⌘ held
+/// - `pinch`             — magnify gesture event
+/// - `viewport`          — EVERY viewport mutation with its source tag
+///                         (drag-pan, drag-node, wheel-zoom, wheel-pan, pinch,
+///                         control, menu, fit, recenter, …) — the sibling-path
+///                         detector: an unexpected mutator between drag events
+///                         shows up with its own src
+/// - `toolbar_frame`     — a toolbar item's global frame (on geometry change)
+/// - `inspector_frame`   — the inspector panel's global frame
+/// - `inspector_toggle`  — the toggle moment, with window/content geometry
+///
+/// The debug-only variant writes; the release variant compiles to no-ops so
+/// call sites need no `#if DEBUG` guards of their own.
+enum AglogTrace {
+    static let logPath = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/aglog-trace.log")
+        .path
+
+    #if DEBUG
+    /// All trace state behind one lock (Swift 6: no nonisolated mutable
+    /// globals). One serialized write per event line — cheap by design.
+    private static let store: TraceStore = TraceStore()
+    private final class TraceStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var handle: FileHandle?
+        private var sequence = 0
+        private var lastFrames: [String: CGRect] = [:]
+
+        private func openHandle() -> FileHandle? {
+            if let handle { return handle }
+            // EMPIRICAL (macOS 26 Foundation): `createFile(atPath:contents:)`
+            // on an EXISTING file returns true and TRUNCATES it to empty —
+            // so it may only ever run when the file is absent, or every new
+            // process would erase the user's accumulated trace.
+            if !FileManager.default.fileExists(atPath: logPath) {
+                guard FileManager.default.createFile(atPath: logPath, contents: nil) else { return nil }
+            }
+            guard let new = FileHandle(forWritingAtPath: logPath) else { return nil }
+            try? new.seekToEnd()
+            handle = new
+            return new
+        }
+
+        func write(_ line: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            if let handle = openHandle() {
+                try? handle.write(contentsOf: Data(line.utf8))
+            }
+        }
+
+        /// One structured event line (sequence + timestamp assigned here).
+        func append(event name: String, _ fields: [String]) {
+            lock.lock()
+            sequence += 1
+            let seq = sequence
+            lock.unlock()
+            let line = "aglog seq=\(seq) t=\(Int(Date().timeIntervalSince1970 * 1000)) ev=\(name)"
+                + (fields.isEmpty ? "" : " " + fields.joined(separator: " "))
+                + "\n"
+            write(line)
+        }
+
+        /// A geometry snapshot, deduplicated per id (only CHANGES are logged).
+        func appendFrame(id: String, frame: CGRect) {
+            lock.lock()
+            if lastFrames[id] == frame {
+                lock.unlock()
+                return
+            }
+            lastFrames[id] = frame
+            sequence += 1
+            let seq = sequence
+            lock.unlock()
+            write("aglog seq=\(seq) t=\(Int(Date().timeIntervalSince1970 * 1000)) ev=frame id=\(id) rect=\(Self.rect(frame))\n")
+        }
+
+        private static func rect(_ r: CGRect) -> String {
+            "(x=\(String(format: "%.1f", r.minX)),y=\(String(format: "%.1f", r.minY)),w=\(String(format: "%.1f", r.width)),h=\(String(format: "%.1f", r.height)))"
+        }
+    }
+
+    /// One structured event line. `fields` are pre-formatted `key=value`
+    /// strings (use the `pt`/`sz`/`rect`/`num` helpers).
+    static func event(_ name: String, _ fields: String...) {
+        store.append(event: name, fields)
+    }
+
+    /// A geometry snapshot, deduplicated per id (only CHANGES land in the
+    /// log) — toolbar items and the inspector panel report through this.
+    static func frame(_ id: String, _ frame: CGRect) {
+        store.appendFrame(id: id, frame: frame)
+    }
+
+    // MARK: - Formatters (short, deterministic, one token per value)
+
+    static func pt(_ p: CGPoint) -> String { "(x=\(num(p.x)),y=\(num(p.y)))" }
+    static func sz(_ s: CGSize) -> String { "(w=\(num(s.width)),h=\(num(s.height)))" }
+    static func rect(_ r: CGRect) -> String { "(x=\(num(r.minX)),y=\(num(r.minY)),w=\(num(r.width)),h=\(num(r.height)))" }
+    static func vp(_ v: GraphViewport) -> String { "(scale=\(num(v.scale)),pan=\(sz(v.pan)))" }
+    static func num(_ v: CGFloat) -> String {
+        v.isFinite ? String(format: "%.1f", Double(v)) : String(describing: v)
+    }
+    #else
+    static func event(_ name: String, _ fields: String...) {}
+    static func frame(_ id: String, _ rect: CGRect) {}
+    static func pt(_ p: CGPoint) -> String { "" }
+    static func sz(_ s: CGSize) -> String { "" }
+    static func rect(_ r: CGRect) -> String { "" }
+    static func vp(_ v: GraphViewport) -> String { "" }
+    static func num(_ v: CGFloat) -> String { "" }
+    #endif
+}

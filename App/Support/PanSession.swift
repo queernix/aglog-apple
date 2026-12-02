@@ -22,7 +22,19 @@ struct PanSession: Equatable, Sendable {
     private(set) var viewport: GraphViewport?
     private(set) var lastCumulative: CGSize = .zero
 
+    /// Begin a drag. NO-OP while a session is already active (M2.8 root-cause
+    /// fix): the view's `onChanged` runs its classification block on EVERY
+    /// event, and a pan leaves `draggedNodeID == nil` — the re-entrant
+    /// `begin` used to reset `lastCumulative` to zero, so every event's delta
+    /// became the FULL cumulative translation applied to the already-panned
+    /// viewport (total pan = Σcumulativeᵢ, a velocity-correlated ~×(k+1)/2
+    /// gain: slow drags ≈ 1:1, fast drags fling — the live user's
+    /// "not mouse-anchored and absolute," uncaught by seam tests that bracket
+    /// begin/update correctly). A mid-drag re-begin must never restart the
+    /// cumulative; the view additionally latches classification so the
+    /// per-event hit-test is not re-run either.
     mutating func begin(from viewport: GraphViewport) {
+        guard !isActive else { return }
         isActive = true
         self.viewport = viewport
         lastCumulative = .zero

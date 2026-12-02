@@ -41,6 +41,16 @@
                ReferencedContainer = "container:Aglog.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "10000000000000000000001d"
+               BuildableName = "AglogUITests.xctest"
+               BlueprintName = "AglogUITests"
+               ReferencedContainer = "container:Aglog.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

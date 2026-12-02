@@ -68,6 +68,12 @@ struct GraphView: View {
         #if os(macOS)
         .background(GraphEventCatcher(
             onWheel: { delta, location, commandPressed in
+                AglogTrace.event(
+                    "wheel",
+                    "delta=\(AglogTrace.pt(delta))",
+                    "ptr=\(AglogTrace.pt(location))",
+                    "cmd=\(commandPressed ? 1 : 0)"
+                )
                 model.handleWheel(delta: delta, location: location, commandPressed: commandPressed)
             },
             onRightClick: { location in
@@ -93,6 +99,7 @@ struct GraphView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilitySummary)
+        .accessibilityIdentifier("graph.canvas")
         .accessibilityChildren {
             // NFR-4b: every visible node exposed as a button, label = "label, type"
             // (super-nodes: "label, group").
@@ -407,15 +414,23 @@ struct GraphView: View {
     /// clamped to the visible canvas so a hub can never be flung off screen;
     /// otherwise pan 1:1 through the PanSession seam, rubber-band clamped so
     /// the graph can never be flung fully out of view. No residual momentum.
+    ///
+    /// M2.8: classification LATCHES — `draggedNodeID` set or the pan session
+    /// begun — so this decision runs ONCE per drag. The per-event re-begin was
+    /// the pan-fling root cause (see `PanSession.begin`), and latching also
+    /// stops the O(n) hit-test re-running on every event. Every event lands in
+    /// the evidence trace (`~/Library/Logs/aglog-trace.log`).
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
-                if draggedNodeID == nil {
-                    if let hit = hitTest(value.startLocation, slop: 0) {
+                if draggedNodeID == nil, !panSession.isActive {
+                    let hit = hitTest(value.startLocation, slop: 0)
+                    if let hit {
                         draggedNodeID = hit
                     } else {
                         panSession.begin(from: model.viewport)
                     }
+                    traceClassification(start: value.startLocation, hit: hit)
                 }
                 if let id = draggedNodeID {
                     // Node drags clamp to the visible canvas (+ slop): a
@@ -424,19 +439,68 @@ struct GraphView: View {
                         model.viewport.toGraph(value.location),
                         in: model.canvasSize ?? .zero
                     )
+                    AglogTrace.event(
+                        "drag_node",
+                        "id=\(id)",
+                        "ptr=\(AglogTrace.pt(value.location))",
+                        "target=\(AglogTrace.pt(target))"
+                    )
                     model.moveNode(id, to: target)
                 } else if let updated = panSession.update(
                     cumulative: CGSize(width: value.translation.width, height: value.translation.height),
                     rubberBanding: model.contentBounds,
                     in: model.canvasSize ?? .zero
                 ) {
+                    AglogTrace.event(
+                        "drag_pan",
+                        "ptr=\(AglogTrace.pt(value.location))",
+                        "cum=\(AglogTrace.sz(value.translation))",
+                        "before=\(AglogTrace.vp(model.viewport))",
+                        "after=\(AglogTrace.vp(updated))"
+                    )
                     model.viewport = updated
                 }
             }
             .onEnded { _ in
+                AglogTrace.event(
+                    "drag_end",
+                    "classified=\(draggedNodeID != nil ? "node-drag" : "pan")"
+                )
                 draggedNodeID = nil
                 panSession.end()
             }
+    }
+
+    /// M2.8 evidence: the pan-vs-node CLASSIFICATION with its full hit-test
+    /// inputs, one line per drag start — `edgeDist` (pointer to the nearest
+    /// node's drawn edge) vs that node's drawn radius convicts or acquits
+    /// node-capture at the user's zoom, no ambiguity.
+    private func traceClassification(start: CGPoint, hit: String?) {
+        var nearestID = "none"
+        var nearestEdgeDistance = CGFloat.greatestFiniteMagnitude
+        var nearestDrawnRadius: CGFloat = 0
+        let positions = displayPositions(model.displayNodes)
+        for node in model.displayNodes {
+            guard let position = positions[node.id] else { continue }
+            let center = model.viewport.toView(position)
+            let edge = hypot(start.x - center.x, start.y - center.y) - drawnRadius(for: node)
+            if edge < nearestEdgeDistance {
+                nearestEdgeDistance = edge
+                nearestID = node.id
+                nearestDrawnRadius = drawnRadius(for: node)
+            }
+        }
+        AglogTrace.event(
+            "drag_classify",
+            "start=\(AglogTrace.pt(start))",
+            "scale=\(AglogTrace.num(model.viewport.scale))",
+            "nodes=\(model.displayNodes.count)",
+            "hit=\(hit ?? "none")",
+            "nearest=\(nearestID)",
+            "edgeDist=\(nearestEdgeDistance == .greatestFiniteMagnitude ? "na" : AglogTrace.num(nearestEdgeDistance))",
+            "drawnR=\(AglogTrace.num(nearestDrawnRadius))",
+            "decision=\(hit != nil ? "node-drag" : "pan")"
+        )
     }
 
     /// Zoom centered on the pointer (FR-5) — anchored at the gesture's start
@@ -447,7 +511,12 @@ struct GraphView: View {
             .onChanged { value in
                 let factor = value.magnification / lastMagnification
                 lastMagnification = value.magnification
-                model.zoom(by: factor, around: value.startLocation)
+                AglogTrace.event(
+                    "pinch",
+                    "factor=\(AglogTrace.num(factor))",
+                    "anchor=\(AglogTrace.pt(value.startLocation))"
+                )
+                model.zoom(by: factor, around: value.startLocation, source: "pinch")
             }
             .onEnded { _ in
                 lastMagnification = 1
@@ -515,6 +584,16 @@ struct GraphView: View {
     // (matching/dimming is model-side and tested). Items disable honestly
     // without a payload (the disconnected surface shows alone); the toolbar
     // chrome itself stays.
+    //
+    // M2.8 LAYOUT (USER-DIRECTED, third report: "the toggle inspector and
+    // recenter buttons are inside the search box when the inspector is
+    // closed… Search box should be on the far right"): the search field is
+    // the FINAL, trailing-most toolbar item with a hard-bounded width
+    // (170pt — a TextField is width-greedy; the bound is what keeps it from
+    // swallowing its neighbors), and Recenter + Toggle Inspector sit to its
+    // LEFT. Every item carries an accessibility identifier (the XCUI
+    // geometry gates query them) and reports its global frame to the
+    // evidence trace.
 
     @ToolbarContentBuilder
     private var graphToolbar: some ToolbarContent {
@@ -522,17 +601,35 @@ struct GraphView: View {
             timeWindowPicker
             typeFilterMenu
             groupByMenu
-            searchField
             recenterButton
-        }
-        // The inspector toggle, far trailing — a SEPARATE item from
-        // Recenter (the pre-restoration overlap: the in-content trailing
-        // toggle stacked over the control bar's Recenter; the toolbar's own
-        // layout engine spaces them). Declared inside the inspected content,
-        // it lays out in the narrowed region too. Drives the SAME
-        // `inspectorPresented` flag as the View menu's Toggle Inspector.
-        ToolbarItem {
             inspectorToggleButton
+        }
+        // The search field, FAR TRAILING (user directive) and bounded —
+        // a separate item so it lays out after everything else, never
+        // between its neighbors.
+        ToolbarItem {
+            searchField
+        }
+    }
+
+    /// Tag a toolbar item: the XCUI geometry gates query the identifier, and
+    /// every geometry change reports the global frame to the trace (deduped
+    /// in `AglogTrace.frame`) — the overlap/swallowing reports get real
+    /// numbers, from the user's machine and from the test runner alike.
+    private struct ToolbarTag: ViewModifier {
+        let id: String
+        func body(content: Content) -> some View {
+            content
+                .accessibilityIdentifier(id)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { AglogTrace.frame(id, geo.frame(in: .global)) }
+                            .onChange(of: geo.frame(in: .global)) { _, rect in
+                                AglogTrace.frame(id, rect)
+                            }
+                    }
+                )
         }
     }
 
@@ -546,11 +643,14 @@ struct GraphView: View {
         .frame(width: 232)
         .accessibilityLabel("Time window filter")
         .disabled(!model.hasPayload)
+        .modifier(ToolbarTag(id: "toolbar.timeWindow"))
     }
 
     /// FR-7 search as a standard toolbar text field (the spec requires the
     /// matching/dimming BEHAVIOR — model-side and tested — not a
-    /// `.searchable` window field).
+    /// `.searchable` window field). The 170pt frame is a HARD BOUND (M2.8):
+    /// a bare TextField is width-greedy and was implicated in the
+    /// neighbors-inside-the-search-box report.
     private var searchField: some View {
         @Bindable var model = model
         return TextField("Search labels or ids", text: $model.searchText)
@@ -558,6 +658,7 @@ struct GraphView: View {
             .frame(width: 170)
             .accessibilityLabel("Search labels or ids")
             .disabled(!model.hasPayload)
+            .modifier(ToolbarTag(id: "toolbar.search"))
     }
 
     /// Recenter (⇧⌘R — the shortcut is owned by the View menu, M2.7; the
@@ -571,6 +672,7 @@ struct GraphView: View {
         .accessibilityLabel("Recenter on selection, or the graph center")
         .help("Recenter (⇧⌘R) — centers the current selection, else the graph, at the current zoom")
         .disabled(!model.hasPayload)
+        .modifier(ToolbarTag(id: "toolbar.recenter"))
     }
 
     /// Inspector toggle (moved out of the in-content trailing overlay — the
@@ -583,6 +685,7 @@ struct GraphView: View {
         }
         .accessibilityLabel("Toggle inspector")
         .help("Show or hide the inspector")
+        .modifier(ToolbarTag(id: "toolbar.toggleInspector"))
     }
 
     /// Type filters with Select All / Deselect All (live-user addition).

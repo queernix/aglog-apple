@@ -18,6 +18,10 @@ struct AglogApp: App {
         let model = AppModel(config: config)
         _appModel = State(initialValue: model)
         _graphModel = State(initialValue: GraphModel(service: { model.service }))
+        // M2.8 evidence pass: the FIRST line of every log session identifies
+        // the binary that produced it — no stale-bundle ambiguity ever again.
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        AglogTrace.event("launch", "version=\(version)", "pass=M2.8-evidence")
     }
 
     var body: some Scene {

@@ -30,11 +30,14 @@ private struct SettingsConfigForm: View {
         Form {
             Section("Server") {
                 TextField("Base URL", text: $config.baseURLString)
+                    .accessibilityIdentifier("settings.baseURL")
                 SecureField("Bearer token (optional)", text: $config.token)
+                    .accessibilityIdentifier("settings.token")
                 if let warning = config.tokenStoreError {
                     Text(warning)
                         .font(.footnote)
                         .foregroundStyle(.orange)
+                        .accessibilityIdentifier("settings.tokenStoreError")
                 }
             }
             Section("Launch") {

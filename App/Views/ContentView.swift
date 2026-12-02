@@ -67,12 +67,39 @@ struct ContentView: View {
         } detail: {
             detail
                 .inspector(isPresented: $model.inspectorPresented) {
-                    if let inspectorModel {
-                        InspectorView(model: inspectorModel, rootID: model.selection)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Group {
+                        if let inspectorModel {
+                            InspectorView(model: inspectorModel, rootID: model.selection)
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     }
+                    // M2.8 evidence: the inspector panel's global frame (the
+                    // geometry the toolbar no-overlap gates and the trace
+                    // compare the toolbar items against), + the XCUI identifier
+                    // the UI tests query.
+                    .accessibilityIdentifier("inspector.panel")
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { AglogTrace.frame("inspector.panel", geo.frame(in: .global)) }
+                                .onChange(of: geo.frame(in: .global)) { _, rect in
+                                    AglogTrace.frame("inspector.panel", rect)
+                                }
+                        }
+                    )
                 }
+                .background(
+                    // M2.8 evidence: the detail region's frame — the narrowed
+                    // area the in-content toolbar items lay out within.
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { AglogTrace.frame("content.detail", geo.frame(in: .global)) }
+                            .onChange(of: geo.frame(in: .global)) { _, rect in
+                                AglogTrace.frame("content.detail", rect)
+                            }
+                    }
+                )
         }
         .task {
             await appModel.run()
@@ -84,6 +111,12 @@ struct ContentView: View {
         }
         .onChange(of: graphModel.selection) { _, id in
             graphModel.inspectorPresented = id != nil
+        }
+        // M2.8 evidence: the toggle moment, marked in the trace so the
+        // surrounding `frame` lines (toolbar items + inspector panel) can be
+        // read as the before/after of exactly this transition.
+        .onChange(of: graphModel.inspectorPresented) { _, presented in
+            AglogTrace.event("inspector_toggle", "presented=\(presented ? 1 : 0)")
         }
     }
 

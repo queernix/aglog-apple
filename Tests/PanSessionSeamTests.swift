@@ -96,6 +96,44 @@ struct PanSessionSeamTests {
         #expect(updated?.pan == CGSize(width: start.pan.width + 10, height: start.pan.height))
     }
 
+    // MARK: - The wiring call pattern (THE live-user conviction)
+
+    /// THE M2.8 evidence-pass conviction: the live user reported pan as
+    /// "still not mouse-anchored and absolute" through THREE fix rounds while
+    /// every test above stayed green. Code reading of `GraphView.dragGesture`
+    /// found why: the handler runs its classification block on EVERY
+    /// `onChanged`, and a pan leaves `draggedNodeID == nil` forever — so
+    /// `panSession.begin(from:)` fires per-event, resetting
+    /// `lastCumulative` to zero and turning every event's delta into the FULL
+    /// cumulative translation. Total pan = Σcumulativeᵢ ≈ displacement ×
+    /// (k+1)/2: slow drags (k ≈ 1) look 1:1, fast drags fling — exactly the
+    /// report, untouched by every fix that didn't address the call pattern.
+    ///
+    /// This test drives the VIEW's real call pattern (begin before every
+    /// update), so the degenerate wiring can never pass again.
+    @Test func viewCallPatternReBeginPerEventStaysPointerAbsolute() throws {
+        let total = CGSize(width: 240, height: -120)
+
+        // The view's pattern: classify → begin, then [begin(from: the LIVE,
+        // already-panned viewport) → update] on every event — `model.viewport`
+        // is what the previous event's application advanced.
+        var session = PanSession()
+        var current = start // the view's `model.viewport`
+        for index in 1...60 {
+            let fraction = CGFloat(index) / 60
+            session.begin(from: current) // the per-event re-begin (the bug)
+            if let updated = session.update(cumulative: cumulative(fraction, of: total), rubberBanding: content, in: canvas) {
+                current = updated // model.viewport = updated
+            }
+        }
+
+        let expected = CGSize(width: start.pan.width + total.width, height: start.pan.height + total.height)
+        #expect(
+            current.pan == expected,
+            "per-event re-begin must not restart the cumulative: pan \(current.pan) != pointer-absolute \(expected)"
+        )
+    }
+
     // MARK: - The fling clamp through the same seam
 
     /// 400 rapid events flinging hard in every direction: the content can

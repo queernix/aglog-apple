@@ -14,6 +14,13 @@
 			remoteGlobalIDString = 100000000000000000000004;
 			remoteInfo = Aglog;
 		};
+		10000000000000000000001f /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 100000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 100000000000000000000004;
+			remoteInfo = Aglog;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
@@ -31,6 +38,13 @@
 			path = AglogTests.xctest;
 			sourceTree = BUILT_PRODUCTS_DIR;
 		};
+		10000000000000000000001b /* AglogUITests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = AglogUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -42,6 +56,11 @@
 		100000000000000000000003 /* Tests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Tests;
+			sourceTree = "<group>";
+		};
+		10000000000000000000001c /* UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -61,6 +80,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		100000000000000000000023 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -69,6 +95,7 @@
 			children = (
 				100000000000000000000002 /* App */,
 				100000000000000000000003 /* Tests */,
+				10000000000000000000001c /* UITests */,
 				100000000000000000000011 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -78,6 +105,7 @@
 			children = (
 				10000000000000000000000f /* Aglog.app */,
 				100000000000000000000010 /* AglogTests.xctest */,
+				10000000000000000000001b /* AglogUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -130,6 +158,29 @@
 			productReference = 100000000000000000000010 /* AglogTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		10000000000000000000001d /* AglogUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 100000000000000000000021 /* Build configuration list for PBXNativeTarget "AglogUITests" */;
+			buildPhases = (
+				100000000000000000000022 /* Sources */,
+				100000000000000000000023 /* Frameworks */,
+				100000000000000000000024 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				100000000000000000000020 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				10000000000000000000001c /* UITests */,
+			);
+			name = AglogUITests;
+			packageProductDependencies = (
+			);
+			productName = AglogUITests;
+			productReference = 10000000000000000000001b /* AglogUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -156,6 +207,7 @@
 			targets = (
 				100000000000000000000004 /* Aglog */,
 				100000000000000000000005 /* AglogTests */,
+				10000000000000000000001d /* AglogUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -169,6 +221,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		100000000000000000000018 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		100000000000000000000024 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -192,13 +251,25 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		100000000000000000000022 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
 		10000000000000000000001a /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 100000000000000000000004 /* Aglog */;
+			target = 100000000000000000000004;
 			targetProxy = 100000000000000000000019 /* PBXContainerItemProxy */;
+		};
+		100000000000000000000020 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 100000000000000000000004;
+			targetProxy = 10000000000000000000001f /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -393,6 +464,38 @@
 			};
 			name = Release;
 		};
+		100000000000000000000025 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = edu.upenn.parcc.aglog.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_TARGET_NAME = Aglog;
+			};
+			name = Debug;
+		};
+		100000000000000000000026 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = edu.upenn.parcc.aglog.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_TARGET_NAME = Aglog;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -419,6 +522,15 @@
 			buildConfigurations = (
 				10000000000000000000000d /* Debug */,
 				10000000000000000000000e /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		100000000000000000000021 /* Build configuration list for PBXNativeTarget "AglogUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				100000000000000000000025 /* Debug */,
+				100000000000000000000026 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

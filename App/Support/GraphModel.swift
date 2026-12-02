@@ -336,6 +336,19 @@ final class GraphModel {
         return nil
     }
 
+    /// M2.8 evidence: every viewport mutation lands in the trace with the
+    /// source that caused it (`viewport src=… before=… after=…`) — the
+    /// sibling-path detector: an unexpected mutator between drag events
+    /// shows up with its own src tag.
+    private func traceViewport(_ source: String, _ before: GraphViewport) {
+        AglogTrace.event(
+            "viewport",
+            "src=\(source)",
+            "before=\(AglogTrace.vp(before))",
+            "after=\(AglogTrace.vp(viewport))"
+        )
+    }
+
     // MARK: - Viewport commands (M2.7: the ONE path the canvas controls,
     // keyboard shortcuts, and the View menu all drive)
 
@@ -356,24 +369,31 @@ final class GraphModel {
     /// Absolute zoom (slider/−+/keyboard/menu) around the canvas center + clamp.
     func setZoomScale(_ target: CGFloat) {
         guard let size = canvasSize else { return }
+        let before = viewport
         viewport = viewport
             .zoomed(toScale: target, around: CGPoint(x: size.width / 2, y: size.height / 2))
             .clamped(contentBounds: contentBounds, in: size)
+        traceViewport("control", before)
     }
 
     /// Pointer-anchored zoom (wheel, pinch) + clamp: the content always stays
-    /// reachable after zoom.
-    func zoom(by factor: CGFloat, around anchor: CGPoint) {
+    /// reachable after zoom. `source` tags the trace so the evidence log can
+    /// tell a wheel zoom from a pinch (the sibling-path detector).
+    func zoom(by factor: CGFloat, around anchor: CGPoint, source: String = "wheel-zoom") {
         guard let size = canvasSize else { return }
+        let before = viewport
         viewport = viewport
             .zoomed(by: factor, around: anchor)
             .clamped(contentBounds: contentBounds, in: size)
+        traceViewport(source, before)
     }
 
     /// ⌘+wheel pan: 1:1 with rubber-band clamping. (Drag-pan goes through the
     /// view's `PanSession` seam, which produces the updated viewport directly.)
     func pan(by delta: CGSize) {
+        let before = viewport
         viewport = viewport.panned(by: delta, rubberBanding: contentBounds, in: canvasSize ?? .zero)
+        traceViewport("wheel-pan", before)
     }
 
     /// Plain wheel = ZOOM (maps-app convention); ⌘+wheel = pan.
@@ -397,7 +417,9 @@ final class GraphModel {
         guard let size = canvasSize else { return false }
         let bounds = contentBounds
         guard bounds.width > 0, bounds.height > 0 else { return false }
+        let before = viewport
         viewport = GraphViewport.fitting(contentBounds: bounds, in: size)
+        traceViewport("fit", before)
         return true
     }
 
@@ -413,9 +435,11 @@ final class GraphModel {
         let point = target
             ?? recenterTarget(forSelection: selection)
             ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let before = viewport
         viewport = viewport
             .centered(on: point, in: size)
             .clamped(contentBounds: bounds, in: size)
+        traceViewport("recenter", before)
         return true
     }
 
