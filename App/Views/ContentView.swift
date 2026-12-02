@@ -33,6 +33,16 @@ enum Destination: String, Hashable, CaseIterable, Identifiable {
 /// NavigationSplitView shell (spec §6.2): sidebar → destination content →
 /// trailing `.inspector` (FR-2). Selection state is shared: picking a graph node
 /// presents the inspector; the inspector's drill-down keeps its own stack.
+///
+/// M2.5a fix (live-user report: "toolbar items overlap the inspector panel"):
+/// the `.inspector` now attaches to the **NavigationSplitView** — the level
+/// that owns the window toolbar — instead of the detail column. An inspector
+/// narrowing only the detail column left the window-level toolbar (time
+/// window, type filters, `.searchable`, and every M2.5a control) laid out at
+/// full window width, overlapping the inspector's leading edge. Attached at
+/// the split-view level the toolbar compresses and slides left with the
+/// inspector, for the pre-existing items and the new zoom/group-by/filter
+/// controls alike. Hierarchy fix only — no custom backgrounds (§6.1).
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
 
@@ -51,13 +61,13 @@ struct ContentView: View {
             SidebarView(selection: $destination)
         } detail: {
             detail
-                .inspector(isPresented: $inspectorPresented) {
-                    if let inspectorModel {
-                        InspectorView(model: inspectorModel, rootID: selectedNodeID)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
+        }
+        .inspector(isPresented: $inspectorPresented) {
+            if let inspectorModel {
+                InspectorView(model: inspectorModel, rootID: selectedNodeID)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

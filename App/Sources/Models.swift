@@ -98,6 +98,14 @@ public struct GraphLink: Decodable, Hashable, Sendable {
     public var target: String { _target }
     public var rel: LinkRel { _rel }
 
+    /// Display-layer construction (M2.5a: super-node edge rewiring is
+    /// client-side). The wire decoding path is unchanged.
+    init(source: String, target: String, rel: LinkRel) {
+        self._source = source
+        self._target = target
+        self._rel = rel
+    }
+
     private enum CodingKeys: String, CodingKey {
         case _source = "source"
         case _target = "target"

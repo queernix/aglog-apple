@@ -30,16 +30,28 @@ struct GraphFilters: Equatable, Sendable {
     var daysParameter: Int? { daysWindow == .all ? nil : daysWindow.rawValue }
 
     func isVisible(_ type: NodeType) -> Bool { !hiddenTypes.contains(type) }
+
+    /// M2.5a (live-user addition): Select All / Deselect All produce the exact
+    /// full-set / empty-set states.
+    mutating func setAllTypesVisible(_ visible: Bool) {
+        hiddenTypes = visible ? [] : Set(NodeType.allCases)
+    }
 }
 
 /// FR-7: search matches node label/id, case-insensitive substring; the scope is
 /// the current filtered graph and it never re-queries.
 enum GraphSearch {
     static func matches(_ rawQuery: String, node: GraphNode) -> Bool {
+        matches(rawQuery, label: node.label, id: node.id)
+    }
+
+    /// Label/id substring match, case-insensitive (the group-by super-node
+    /// labels search through this same rule — M2.5a).
+    static func matches(_ rawQuery: String, label: String, id: String) -> Bool {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return true }
-        return node.label.lowercased().contains(query)
-            || node.id.lowercased().contains(query)
+        return label.lowercased().contains(query)
+            || id.lowercased().contains(query)
     }
 
     /// The set of matching node ids, or `nil` when the query is empty (no dimming).
@@ -51,9 +63,10 @@ enum GraphSearch {
 
 // MARK: - Graph view model
 
-/// State matrix (loading / empty / populated / failed) + filters + layout for the
-/// graph view. All state is main-actor; the heavy layout computation runs off the
-/// main actor (`ForceLayout` is a pure `Sendable` value type).
+/// State matrix (loading / empty / populated / failed) + filters + grouping +
+/// layout for the graph view. All state is main-actor; the heavy layout
+/// computation runs off the main actor (`ForceLayout` is a pure `Sendable`
+/// value type).
 @MainActor
 @Observable
 final class GraphModel {
@@ -86,6 +99,26 @@ final class GraphModel {
     /// FR-5: session-scoped node repositions from pointer drags.
     private(set) var dragPositions: [String: CGPoint] = [:]
 
+    // MARK: - Group-by aggregation (M2.5a)
+
+    /// Toolbar "Group by" state (mode + exploded super-nodes).
+    private(set) var aggregation = AggregationState()
+    /// Bumped once per grouping-mode change — the view re-fits on it.
+    private(set) var groupingEpoch = 0
+    /// Exploded-group member positions: a local ring around the super-node.
+    private var explodedPositions: [String: CGPoint] = [:]
+
+    /// What the canvas renders: individual wire nodes, exploded members, and
+    /// labeled super-nodes with counts (draw order: payload order, then
+    /// id-sorted groups — deterministic).
+    struct DisplayNode: Hashable, Sendable {
+        let id: String
+        let label: String
+        let type: NodeType
+        let isSuper: Bool
+        let memberCount: Int
+    }
+
     private var fetchGeneration = 0
 
     init(service: @escaping ServiceProvider) {
@@ -114,6 +147,14 @@ final class GraphModel {
         }
     }
 
+    /// M2.5a (live-user addition): Select All / Deselect All for the type
+    /// filters. Under grouping, membership changes so the aggregated layout
+    /// rebuilds; ungrouped, this is a pure client-side toggle.
+    func setAllTypesVisible(_ visible: Bool) async {
+        filters.setAllTypesVisible(visible)
+        await refreshGroupedLayout()
+    }
+
     // MARK: Node drag (FR-5)
 
     func moveNode(_ id: String, to position: CGPoint) {
@@ -121,7 +162,8 @@ final class GraphModel {
     }
 
     func position(of id: String) -> CGPoint? {
-        dragPositions[id] ?? layoutPositions[id]
+        // Drag overrides win, then exploded-member placements, then the layout.
+        dragPositions[id] ?? explodedPositions[id] ?? layoutPositions[id]
     }
 
     // MARK: Derived view state
@@ -145,6 +187,148 @@ final class GraphModel {
         GraphSearch.matchedIDs(in: visibleNodes, query: searchText)
     }
 
+    // MARK: - Group-by display items (M2.5a)
+
+    /// The search-matched DISPLAY id set (`nil` = no query): individual wire
+    /// matches plus the super-nodes holding a matched member (a collapsed
+    /// group lights up when any member matches; an exploded group's members
+    /// dim individually). Group labels/ids match too.
+    var matchedDisplayIDs: Set<String>? {
+        guard payload != nil else { return nil }
+        guard isGrouped else { return matchedNodeIDs }
+        guard let wireMatches = GraphSearch.matchedIDs(in: visibleNodes, query: searchText) else { return nil }
+        let agg = currentAggregation()
+        var result = Set<String>()
+        for id in wireMatches {
+            if let group = agg.groupOf[id] {
+                result.insert(aggregation.isExploded(group) ? id : group)
+            } else {
+                result.insert(id)
+            }
+        }
+        for group in agg.groups where GraphSearch.matches(searchText, label: group.label, id: group.id) {
+            result.insert(group.id)
+        }
+        return result
+    }
+
+    /// What the canvas renders under the current filters + grouping.
+    var displayNodes: [DisplayNode] {
+        let visible = visibleNodes
+        guard isGrouped else {
+            return visible.map { DisplayNode(id: $0.id, label: $0.label, type: $0.type, isSuper: false, memberCount: 0) }
+        }
+        let agg = currentAggregation()
+        var nodes: [DisplayNode] = []
+        nodes.reserveCapacity(visible.count + agg.groups.count)
+        for node in visible {
+            // Group members render individually only while their group is
+            // exploded (on the local ring); collapsed members are inside the
+            // super-node.
+            if agg.groupOf[node.id] == nil || aggregation.isExploded(agg.groupOf[node.id]!) {
+                nodes.append(DisplayNode(id: node.id, label: node.label, type: node.type, isSuper: false, memberCount: 0))
+            }
+        }
+        for group in agg.groups {
+            nodes.append(DisplayNode(
+                id: group.id,
+                label: group.label,
+                type: group.dominantType,
+                isSuper: true,
+                memberCount: group.memberIDs.count
+            ))
+        }
+        return nodes
+    }
+
+    /// Links with both endpoints rendered (rewired to super-nodes when
+    /// grouped; intra-group edges drop; exploded groups keep member edges).
+    var displayLinks: [GraphLink] {
+        guard isGrouped else { return visibleLinks }
+        return currentAggregation().links
+    }
+
+    /// Switch grouping mode (None/Project/Session/Kind). The reserved
+    /// `.semantic` slot is refused; the aggregated super-nodes feed the SAME
+    /// ForceLayout; exploded members re-ring around their new anchors.
+    func setGrouping(_ mode: GroupByMode) async {
+        guard mode.isAvailable, mode != aggregation.mode else { return }
+        aggregation.setMode(mode)
+        explodedPositions = [:]
+        await runLayout(generation: fetchGeneration)
+        groupingEpoch += 1
+    }
+
+    /// Rebuild the aggregated layout after a filter change (group membership
+    /// derives from the VISIBLE graph). No-op when not grouped.
+    func refreshGroupedLayout() async {
+        guard isGrouped else { return }
+        await runLayout(generation: fetchGeneration)
+    }
+
+    /// Double-click a super-node: explode (members appear on a local ring
+    /// around it) ⇄ collapse. No relayout — positions stay put.
+    func toggleGroup(_ groupID: String) {
+        guard isGrouped, payload != nil else { return }
+        let agg = currentAggregation()
+        guard let group = agg.groups.first(where: { $0.id == groupID }) else { return }
+        if aggregation.isExploded(groupID) {
+            aggregation.collapse(groupID)
+            for member in group.memberIDs {
+                explodedPositions[member] = nil
+            }
+        } else {
+            aggregation.explode(groupID)
+            rebuildExplodedPositions()
+        }
+    }
+
+    /// Is this display id a super-node?
+    func isGroupNode(_ id: String) -> Bool {
+        isGrouped && id.hasPrefix(NodeGroup.idPrefix)
+    }
+
+    /// Clicking a super-node selects its representative member (deterministic:
+    /// first by sorted id) so the FR-2 inspector keeps working on real
+    /// documents. Plain ids pass through.
+    func selectableID(for displayID: String) -> String {
+        guard isGroupNode(displayID),
+              let group = currentAggregation().groups.first(where: { $0.id == displayID })
+        else { return displayID }
+        return group.memberIDs.first ?? displayID
+    }
+
+    /// The super-node containing this member, if grouped.
+    func groupID(containing memberID: String) -> String? {
+        guard isGrouped else { return nil }
+        return currentAggregation().groupOf[memberID]
+    }
+
+    /// Recenter target for the current selection: the selection's position, or
+    /// — when the selection is folded into a collapsed super-node — the
+    /// super-node's position. `nil` lets the view fall back to the centroid.
+    func recenterTarget(forSelection selection: String?) -> CGPoint? {
+        guard let selection else { return nil }
+        if let position = position(of: selection) { return position }
+        if let group = groupID(containing: selection), !aggregation.isExploded(group) {
+            return position(of: group)
+        }
+        return nil
+    }
+
+    private var isGrouped: Bool {
+        aggregation.mode.isAvailable && aggregation.mode != .none
+    }
+
+    /// The current aggregation over the visible graph (cheap linear build;
+    /// recomputed per access like the filter-derived view state).
+    private func currentAggregation() -> GraphAggregation {
+        guard isGrouped, let payload else {
+            return GraphAggregation(groups: [], individualIDs: [], links: [], groupOf: [:])
+        }
+        return GraphAggregation.build(nodes: visibleNodes, links: payload.links, state: aggregation)
+    }
+
     // MARK: - Internals
 
     private func fetch() async {
@@ -159,30 +343,73 @@ final class GraphModel {
                 layoutPositions = [:]
                 layoutConverged = false
                 layoutIterationsRun = 0
+                explodedPositions = [:]
                 phase = .empty
                 return
             }
-
+            phase = .populated
             // Layout off the main actor (NFR-1: the UI stays responsive while
             // stabilizing; ForceLayout is Sendable so this is data-race-free).
-            let layout = ForceLayout(
-                nodes: graph.nodes.map { ForceLayout.LayoutNode(id: $0.id) },
-                links: graph.links.map { ForceLayout.LayoutLink(source: $0.source, target: $0.target) },
-                seed: 0
-            )
-            let result = await Task.detached(priority: .userInitiated) {
-                layout.compute()
-            }.value
-
-            guard generation == fetchGeneration else { return }
-            layoutPositions = result.positions
-            layoutConverged = result.converged
-            layoutIterationsRun = result.iterationsRun
-            layoutEpoch += 1
-            phase = .populated
+            await runLayout(generation: generation)
         } catch {
             guard generation == fetchGeneration else { return }
             phase = .failed(AglogErrorDescription.describe(error))
         }
+    }
+
+    /// Run (or re-run) the force layout over the CURRENT render set: all wire
+    /// nodes ungrouped (positions exist even for type-hidden ones), or the
+    /// aggregated super-node graph when grouped — fewer nodes, even cleaner.
+    private func runLayout(generation: Int) async {
+        guard let payload else { return }
+        var ids: [String]
+        var edges: [ForceLayout.LayoutLink]
+        if isGrouped {
+            let agg = currentAggregation()
+            ids = agg.individualIDs + agg.groups.map(\.id)
+            edges = agg.links.map { ForceLayout.LayoutLink(source: $0.source, target: $0.target) }
+        } else {
+            ids = payload.nodes.map(\.id)
+            edges = payload.links.map { ForceLayout.LayoutLink(source: $0.source, target: $0.target) }
+        }
+        guard !ids.isEmpty else {
+            layoutPositions = [:]
+            layoutConverged = false
+            layoutIterationsRun = 0
+            rebuildExplodedPositions()
+            layoutEpoch += 1
+            return
+        }
+        let layout = ForceLayout(
+            nodes: ids.map { ForceLayout.LayoutNode(id: $0) },
+            links: edges,
+            seed: 0
+        )
+        let result = await Task.detached(priority: .userInitiated) {
+            layout.compute()
+        }.value
+        guard generation == fetchGeneration else { return }
+        layoutPositions = result.positions
+        layoutConverged = result.converged
+        layoutIterationsRun = result.iterationsRun
+        rebuildExplodedPositions()
+        layoutEpoch += 1
+    }
+
+    /// Recompute every exploded group's member ring around the super-node's
+    /// CURRENT position (drag overrides and the latest layout both count).
+    private func rebuildExplodedPositions() {
+        guard isGrouped else {
+            explodedPositions = [:]
+            return
+        }
+        var rebuilt: [String: CGPoint] = [:]
+        for group in currentAggregation().groups where aggregation.isExploded(group.id) {
+            guard let anchor = dragPositions[group.id] ?? layoutPositions[group.id] else { continue }
+            for (member, position) in GraphAggregation.explodedMemberPositions(group: group, around: anchor) {
+                rebuilt[member] = position
+            }
+        }
+        explodedPositions = rebuilt
     }
 }
