@@ -22,6 +22,19 @@ struct ApiClientTests {
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer s3cret")
     }
 
+    @Test func pastedTokenWithWhitespaceSendsExactlyBearerPlusTrimmedToken() async throws {
+        // First-user regression: tokens pasted from chat/terminal carry trailing
+        // whitespace/newlines; the header must be exactly `Bearer <trimmed>`, not
+        // `Bearer  abc123 \n` (the server's constant-time compare rejects that).
+        let request = try await Self.captureRequest(
+            token: " abc123 \n",
+            response: (200, Data(#"{"nodes": [], "links": []}"#.utf8))
+        ) { client in
+            _ = try await client.graph(days: nil, project: nil)
+        }
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer abc123")
+    }
+
     @Test func omittedParametersAreNotSentAndTokenlessClientOmitsTheHeader() async throws {
         let request = try await Self.captureRequest(
             token: nil,

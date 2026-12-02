@@ -110,7 +110,9 @@ public final class ApiClient: AglogServicing {
         var request = URLRequest(url: url)
         request.httpMethod = method
         if let token {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            // Defensive trim (the config setter is the real normalization point):
+            // protects any caller that constructs a client with a raw pasted token.
+            request.setValue("Bearer \(token.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         }
         if let body {
             request.httpBody = body

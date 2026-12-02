@@ -88,30 +88,68 @@ final class AppConfig {
 
     /// Bearer token (secret — Keychain-backed). Not observed by the observation macro
     /// to keep the secret out of any observable storage; views re-read it on demand.
+    ///
+    /// Single normalization point for the token (first-user auth fix): values are
+    /// trimmed (`.whitespacesAndNewlines`) BEFORE `_token`, the Keychain write, and
+    /// any client rebuilt from this config — tokens pasted from chat/terminal carry
+    /// trailing whitespace that the server's constant-time compare rejects.
     private var _token: String
     var token: String {
         get { _token }
         set {
-            _token = newValue
-            if newValue.isEmpty {
-                KeychainStore.delete(service: keychainService, account: Self.tokenAccount)
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            _token = trimmed
+            if trimmed.isEmpty {
+                removeSecret()
+                tokenStoreError = nil
             } else {
-                try? KeychainStore.save(newValue, service: keychainService, account: Self.tokenAccount)
+                do {
+                    try persist(trimmed)
+                    tokenStoreError = nil
+                } catch {
+                    // The setter cannot throw; surface the failure (with the
+                    // OSStatus) so the UI can tell the user persistence failed —
+                    // previously `try?` made this permanently invisible.
+                    let status = (error as NSError).code
+                    tokenStoreError = "Keychain save failed (OSStatus \(status)) — the token is kept for this session only."
+                }
             }
+            tokenDidExternallyChange?()
         }
     }
+
+    /// Non-nil when the last Keychain write failed: the token is usable in memory
+    /// for this session but will not survive relaunch. Settings renders this inline
+    /// under the token field; cleared by the next successful save (or deletion).
+    private(set) var tokenStoreError: String?
+
+    /// Fired when the token changes so the long-lived client is rebuilt with the
+    /// fresh secret. WITHOUT this, a token typed in Settings never reached the
+    /// client built at launch (first run: Keychain empty → tokenless client →
+    /// 401 "missing or invalid bearer token" on every retry).
+    var tokenDidExternallyChange: (() -> Void)?
 
     /// Fired when the base URL is edited so long-lived clients can be rebuilt. Internal plumbing.
     var baseURLStringDidExternallyChange: (() -> Void)?
 
     private static let tokenAccount = "bearer-token"
 
+    /// Injectable persistence so tests can exercise the Keychain-failure surface.
+    /// Defaults to the real Keychain; `AppConfig` is `@MainActor` so the closures
+    /// always run on main.
+    private let persist: (String) throws -> Void
+    private let removeSecret: () -> Void
+
     init(
         defaults: UserDefaults = .standard,
-        keychainService: String = "edu.upenn.parcc.aglog"
+        keychainService: String = "edu.upenn.parcc.aglog",
+        persist: ((String) throws -> Void)? = nil,
+        removeSecret: (() -> Void)? = nil
     ) {
         self.defaults = defaults
         self.keychainService = keychainService
+        self.persist = persist ?? { try KeychainStore.save($0, service: keychainService, account: Self.tokenAccount) }
+        self.removeSecret = removeSecret ?? { KeychainStore.delete(service: keychainService, account: Self.tokenAccount) }
         if let stored = defaults.string(forKey: Key.baseURL), !stored.isEmpty {
             self.baseURLString = stored
         } else {

@@ -51,6 +51,13 @@ final class AppModel {
             guard let self else { return }
             self.client = self.clientFactory(self.config)
         }
+        // First-user auth fix: token edits (Settings SecureField binds the setter
+        // directly) must rebuild the client, or every retry probes with the
+        // launch-time tokenless client → 401 "missing or invalid bearer token".
+        config.tokenDidExternallyChange = { [weak self] in
+            guard let self else { return }
+            self.client = self.clientFactory(self.config)
+        }
     }
 
     // MARK: FR-17 — polling
@@ -87,8 +94,14 @@ final class AppModel {
         }
     }
 
-    /// Rebuilds the client from the current config — called by the UI after the user
-    /// edits the URL/token (base-URL edits also rebuild via the config callback).
+    /// Rebuilds the client from the current config — "called by the UI after the user
+    /// edits the URL/token", per its original intent. SHIPPED GAP (first-user auth
+    /// bug): its only caller was `ConnectionView`'s "Apply & reconnect" button, and
+    /// that view is not mounted anywhere — so this was dead code, and a token typed
+    /// in Settings never took effect without an app relaunch. URL/token edits now
+    /// invalidate via the config callbacks above (wired for EVERY edit surface,
+    /// not just views that remember to call this); keep this method for explicit
+    /// re-apply flows like ConnectionView's Apply button.
     func clientDidReconfigure() {
         client = clientFactory(config)
     }

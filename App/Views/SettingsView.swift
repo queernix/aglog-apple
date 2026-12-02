@@ -31,6 +31,11 @@ private struct SettingsConfigForm: View {
             Section("Server") {
                 TextField("Base URL", text: $config.baseURLString)
                 SecureField("Bearer token (optional)", text: $config.token)
+                if let warning = config.tokenStoreError {
+                    Text(warning)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
             }
             Section("Launch") {
                 TextField("aglog binary path (empty = auto-probe)", text: $config.binaryPathOverride)
