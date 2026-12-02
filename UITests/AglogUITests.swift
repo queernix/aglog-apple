@@ -179,6 +179,15 @@ final class AglogUITests: XCTestCase {
         }
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
+        // USER-CATCH gate (2026-12-02): the section-claim item (the pop-out
+        // escalation) is PRESENT in the open state — the closed-state main
+        // toolbar has no pop-out item (asserted by the toggle gate (f) test).
+        let popout = app.buttons["inspector.toolbar.popout"]
+        XCTAssertTrue(
+            popout.waitForExistence(timeout: 10),
+            "the pop-out toolbar item must exist while the inspector is presented"
+        )
+
         let toolbarItems = [
             ("toolbar.timeWindow", app.descendants(matching: .any)["toolbar.timeWindow"]),
             ("toolbar.recenter", app.buttons["toolbar.recenter"]),
@@ -504,6 +513,17 @@ final class AglogUITests: XCTestCase {
         if !inspector.exists { toggle.click() }
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
+        // USER-CATCH gate (2026-12-02): the pop-out item exists ONLY while
+        // the inspector is presented — PRESENT here, ABSENT after the
+        // close below, PRESENT again after the reopen. It is the item that
+        // claims the inspector's toolbar section, so its presence in the
+        // OPEN state is also the section-claim guarantee (M2.10).
+        let popout = app.buttons["inspector.toolbar.popout"]
+        XCTAssertTrue(
+            popout.waitForExistence(timeout: 10),
+            "the pop-out toolbar item must exist while the inspector is presented"
+        )
+
         let search = app.descendants(matching: .any)["toolbar.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5), "the search affordance must exist at every width")
         search.firstMatch.click() // expands + focuses if collapsed; harmless if the field
@@ -518,6 +538,10 @@ final class AglogUITests: XCTestCase {
         let beforeClose = currentTraceSequence()
         toggle.click()
         XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
+        XCTAssertTrue(
+            popout.waitForNonExistence(timeout: 10),
+            "the pop-out item must vanish from the closed-state main toolbar"
+        )
         Thread.sleep(forTimeInterval: 0.6) // let the frame events land
         try assertToolbarSlide(since: beforeClose, direction: .right)
 
@@ -525,6 +549,10 @@ final class AglogUITests: XCTestCase {
         let beforeOpen = currentTraceSequence()
         toggle.click()
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present again")
+        XCTAssertTrue(
+            popout.waitForExistence(timeout: 10),
+            "the pop-out item must return with the reopened inspector"
+        )
         Thread.sleep(forTimeInterval: 0.6)
         try assertToolbarSlide(since: beforeOpen, direction: .left)
 

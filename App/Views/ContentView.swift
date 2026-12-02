@@ -59,9 +59,10 @@ enum Destination: String, Hashable, CaseIterable, Identifiable {
 /// M2.10 completes the construction the way WWDC23-10161 documents:
 /// toolbar content declared WITHIN the inspector's view builder is placed
 /// "in the section of the toolbar above the inspector" — one real item
-/// (the Tier-3 pop-out escalation) claims that section, the main content's
-/// toolbar now ends at the panel's leading edge, and the detail's items
-/// slide left by the panel width on toggle. The column width stays pinned
+/// (the Tier-3 pop-out escalation, declared WHILE PRESENTED — see the
+/// user-catch note at the `.toolbar` below) claims that section, the main
+/// content's toolbar now ends at the panel's leading edge, and the detail's
+/// items slide left by the panel width on toggle. The column width stays pinned
 /// to 270 so the acceptance grep reads a deterministic ~270 delta.
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
@@ -190,10 +191,30 @@ struct ContentView: View {
                 .inspectorColumnWidth(270)
                 // The section claim (see above): one real ToolbarItem —
                 // the Tier-3 escalation, which the mouse-first rule wants
-                // visible anyway ("if it isn't obvious, it isn't there").
+                // visible while the study surface is on screen ("if it
+                // isn't obvious, it isn't there").
+                //
+                // USER-CATCH (2026-12-02, the M2.10 trace review): the
+                // item is declared ONLY while the inspector is presented
+                // — it never appears in the closed-state main toolbar.
+                // Why this is mechanically safe against the section rule:
+                // the claim is state-shaped, not view-shaped. PRESENTED
+                // = the item exists in the inspector's builder = the
+                // section materializes in the SAME `inspectorPresented`
+                // transaction the panel slides in, so the main items
+                // reflow left of the panel exactly as before (the M2.10
+                // signature holds where it matters). CLOSED = no panel on
+                // screen, hence no trailing items to protect — a section
+                // (or its absence) is invisible without the panel, and
+                // the main items correctly use the full window width.
+                // The frame probe below mounts WITH the item, so
+                // `inspector.toolbar.popout` trace events exist ONLY in
+                // the open state — that's the toggle grep.
                 .toolbar {
-                    ToolbarItem {
-                        inspectorPopoutButton
+                    if graphModel.inspectorPresented {
+                        ToolbarItem {
+                            inspectorPopoutButton
+                        }
                     }
                 }
                 // M2.8 evidence: the inspector panel's global frame (the
@@ -238,7 +259,9 @@ struct ContentView: View {
     /// content declared in the inspector's view builder lands in "the
     /// section of the toolbar above the inspector" — without it the split
     /// view's toolbar spans the window and the panel covers its trailing
-    /// items, the 5th-report conviction). The payload is the Tier-3
+    /// items, the 5th-report conviction). Declared ONLY while the
+    /// inspector is presented (the 2026-12-02 user catch: no pop-out item
+    /// in the closed-state main toolbar). The payload is the Tier-3
     /// escalation, surfacing the pop-out panel with a visible control for
     /// the first time (previously View-menu/context-menu only — the
     /// mouse-first rule: "if it isn't obvious, it isn't there"), driving
@@ -250,7 +273,7 @@ struct ContentView: View {
             Label("Show Inspector as Panel", systemImage: "rectangle.on.rectangle")
         }
         .accessibilityLabel("Show inspector as panel")
-        .help("Open this inspector as a standalone panel window")
+        .help("Open the inspector in a new window")
         .disabled(!graphModel.hasPayload)
         .accessibilityIdentifier("inspector.toolbar.popout")
         .background(
