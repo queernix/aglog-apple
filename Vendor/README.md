@@ -6,7 +6,7 @@ dependence on the core repo).
 
 | Item | Value |
 |---|---|
-| Pinned commit | `aglog` @ **76664e7** (`76664e74cb5f74345c4fb5f634d33dc89721b911`) |
+| Pinned commit | `aglog` @ **aa67070** (`aa67070aec3adbff3895f248e5594560613cb8be`) |
 | Vendored from | `aglog:spec/desktop-app.md`, `aglog:spec/fixtures/v1/` (copied verbatim 2026-12-02) |
 | Fixture count | 14 (13 JSON + 1 markdown golden) |
 | Protection upstream | the core repo's fixture drift tripwire fails its suite if server responses drift from these bytes |
@@ -38,5 +38,5 @@ fc89ca759ccfe5e0c4fbf0275b27dece0bf02200cfb0b3c4e2b127c5237dd819  fixtures/v1/pr
 7a752b4a9e5e4880648289a7cf014d5a72eb6673ddda67c724072adf49455b5f  fixtures/v1/review.json
 dfa1071745ce6cb6a2cb1dd3fe97673f8f31fcae7089c2b1ed790c2ce9701bc5  fixtures/v1/timeline.json
 7adabe91cbd4f28eff19905682bab5a0a3f721648d42f5af2241db97f2a74751  fixtures/v1/workstream.md
-25a0e304b4477985d2b2ab14c5e8612b07333b6b847f08ac96d81d7877add32e  desktop-app.md
+b0505c6d1022200721b721f8b091bd5b93ec0d13e51692aad0850f1faebfa896  desktop-app.md
 ```

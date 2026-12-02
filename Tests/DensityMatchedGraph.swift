@@ -156,4 +156,100 @@ enum DensityMatchedGraph {
         }
         return result.sorted()
     }
+
+    // MARK: - Grouped wire variant (plan Step 2d crossing-pressure gates)
+
+    /// The density-matched graph as WIRE payload data — the same 253/526
+    /// profile, rel-typed for the aggregation (ForceLayout is rel-agnostic,
+    /// which is why `make()` carries none), PLUS the structural chain the
+    /// group-by derives its keys from (activity→session→project,
+    /// knowledge→activity): the REAL live graph carries these links; the
+    /// layout-only fixture omits them because the plain layout never reads
+    /// rels. `make()` — the readability-gate fixture — is UNCHANGED.
+    ///
+    /// Added edges (98): every activity → a session (46), every session → a
+    /// project (22), every knowledge → its discovering activity (30). None
+    /// touches a mega-hub's degree except mega-1/mega-2 (already sessions).
+    static func groupedWireGraph() throws -> (nodes: [GraphNode], links: [GraphLink]) {
+        let (layoutNodes, layoutLinks) = make()
+        var links = layoutLinks.map { link in
+            GraphLink(source: link.source, target: link.target, rel: rel(for: link.source, target: link.target))
+        }
+        for i in 0..<46 {
+            links.append(GraphLink(source: "Activity/a\(i)", target: "Session/s\(i % 20)", rel: .session))
+        }
+        for i in 0..<20 {
+            links.append(GraphLink(source: "Session/s\(i)", target: "Project/p\(i % 3)", rel: .project))
+        }
+        links.append(GraphLink(source: "Session/mega-1", target: "Project/p0", rel: .project))
+        links.append(GraphLink(source: "Session/mega-2", target: "Project/p1", rel: .project))
+        for i in 0..<30 {
+            links.append(GraphLink(source: "Knowledge/k\(i)", target: "Activity/a\(i % 69)", rel: .discoveredIn))
+        }
+        return (try graphNodes(), links)
+    }
+
+    /// Kind-plausible rel for a fixture edge (the layout fixture's comments).
+    private static func rel(for source: String, target: String) -> LinkRel {
+        func kind(_ id: String) -> String { String(id.prefix(while: { $0 != "/" })) }
+        switch (kind(source), kind(target)) {
+        case ("Activity", "Session"): return .session
+        case ("Activity", "Concept"): return .mentions
+        case ("Knowledge", "Concept"): return .about
+        case ("Knowledge", "Session"): return .session
+        case ("Knowledge", "Activity"): return .discoveredIn
+        case ("Artifact", "Concept"): return .discoveredIn
+        case ("Artifact", "Session"): return .produced
+        case ("Session", "Project"): return .project
+        case ("Repository", "Actor"): return .actors
+        case ("Repository", "Project"): return .project
+        case ("Repository", "Session"): return .repositories
+        case ("Repository", "Artifact"): return .repository
+        case ("Actor", "Session"), ("Actor", "Knowledge"), ("Actor", "Concept"): return .actor
+        default: return .relatedTo
+        }
+    }
+
+    /// Deterministic semantic assignments for the density fixture — a
+    /// plausible stand-in for the server's `/api/v1/cluster` (spec §3.2):
+    /// on activity graphs the vector index clusters same-session work
+    /// (activities with their session, the knowledge discovered there), so
+    /// the stand-in assigns every activity to its session's cluster and
+    /// every knowledge node to its discovering activity's session's
+    /// cluster; nodes without a session chain stay singletons (the server
+    /// clusters them separately, and they render individually — same rule).
+    static func semanticAssignments() -> [String: String] {
+        let (layoutNodes, _) = make()
+        var assignments: [String: String] = [:]
+        var sessionOfActivity: [String: String] = [:]
+        for i in 0..<69 {
+            sessionOfActivity["Activity/a\(i)"] = i < 46 ? "Session/s\(i % 20)" : (i < 65 ? "Session/mega-1" : "Session/mega-2")
+        }
+        for node in layoutNodes {
+            func kind(_ id: String) -> String { String(id.prefix(while: { $0 != "/" })) }
+            switch kind(node.id) {
+            case "Activity":
+                assignments[node.id] = sessionOfActivity[node.id]
+            case "Knowledge":
+                // Knowledge clusters with its discovering activity's session.
+                if let n = trailingNumber(node.id) {
+                    assignments[node.id] = sessionOfActivity["Activity/a\(n % 69)"]
+                }
+            default:
+                break // singletons — no session chain
+            }
+        }
+        return assignments
+    }
+
+    /// The trailing integer of an id's last path component ("mega-1" → 1).
+    private static func trailingNumber(_ id: String) -> Int? {
+        let last = String(id.split(separator: "/").last ?? "")
+        var digits = ""
+        for character in last.reversed() {
+            guard character.isNumber, character.isASCII else { break }
+            digits = String(character) + digits
+        }
+        return Int(digits)
+    }
 }

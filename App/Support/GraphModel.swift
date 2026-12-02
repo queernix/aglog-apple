@@ -830,14 +830,30 @@ final class GraphModel {
     /// Run (or re-run) the force layout over the CURRENT render set: all wire
     /// nodes ungrouped (positions exist even for type-hidden ones), or the
     /// aggregated super-node graph when grouped — fewer nodes, even cleaner.
+    /// GROUPED layouts then run the topology-aware arrangement pass (plan
+    /// Step 2d, USER-DIRECTED 2026-12-02): class by distance from the
+    /// grouping category, then soft radial bands (groups contracted inward,
+    /// direct satellites in a middle band, the rest outward) with organic
+    /// seeded fill — satellite→group edges run radially instead of crossing
+    /// the packed interior. Ungrouped layouts are UNTOUCHED (the readability
+    /// gates on the plain force layout stand unchanged).
     private func runLayout(generation: Int) async {
         guard let payload else { return }
+        let aggregated = isGrouped ? currentAggregation() : nil
         var ids: [String]
         var edges: [ForceLayout.LayoutLink]
-        if isGrouped {
-            let agg = currentAggregation()
+        var arrangementClasses: [String: Int]? = nil
+        var aggregatedLinks: [(source: String, target: String)] = []
+        if let agg = aggregated {
             ids = agg.individualIDs + agg.groups.map(\.id)
             edges = agg.links.map { ForceLayout.LayoutLink(source: $0.source, target: $0.target) }
+            arrangementClasses = GroupedArrangement.classes(
+                groups: agg.groups,
+                individualIDs: agg.individualIDs,
+                links: agg.links,
+                mode: aggregation.mode
+            )
+            aggregatedLinks = GroupedArrangement.resolvedLinks(agg.links, groups: agg.groups)
         } else {
             ids = payload.nodes.map(\.id)
             edges = payload.links.map { ForceLayout.LayoutLink(source: $0.source, target: $0.target) }
@@ -855,8 +871,21 @@ final class GraphModel {
             links: edges,
             seed: 0
         )
+        let classes = arrangementClasses
+        let linksForArrangement = aggregatedLinks
         let result = await Task.detached(priority: .userInitiated) {
-            layout.compute()
+            // Deterministic pure math: same inputs ⇒ same output; the
+            // arrangement runs in the same detached task (Sendable values).
+            let computed = layout.compute()
+            let positions = classes == nil
+                ? computed.positions
+                : GroupedArrangement.arrange(
+                    positions: computed.positions,
+                    classes: classes!,
+                    links: linksForArrangement,
+                    seed: 0
+                )
+            return (positions: positions, converged: computed.converged, iterationsRun: computed.iterationsRun)
         }.value
         guard generation == fetchGeneration else { return }
         layoutPositions = result.positions

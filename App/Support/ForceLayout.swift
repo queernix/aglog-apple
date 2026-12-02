@@ -594,4 +594,47 @@ public enum ReadabilityMetrics: Sendable {
         else { return nil }
         return max(0, 360 - gap)
     }
+
+    /// EDGE-NODE CROSSING PRESSURE (plan Step 2d's measurable goal): the
+    /// number of edges whose segment passes within `nodeRadius` of a
+    /// NON-endpoint node's center — the quantified form of the user's
+    /// "edges overlap with nodes unnecessarily" complaint. An edge brushing
+    /// a node it is not attached to reads as a tangle; radial arrangements
+    /// (satellites in a middle band, groups inward) run group edges through
+    /// empty radial space instead of the packed interior, and this count
+    /// drops. `nodeRadius` is the drawn node radius at the measuring scale
+    /// (`GraphViewport.baseNodeRadius` = 8pt at scale 1). Pure O(E·n) math —
+    /// observable at runtime, gated by the grouped-arrangement tests.
+    public static func edgeNodeCrossings(
+        positions: [String: CGPoint],
+        links: [(source: String, target: String)],
+        nodeRadius: Double
+    ) -> Int {
+        let points = positions.sorted { $0.key < $1.key } // canonical order
+        var crossings = 0
+        for link in links {
+            guard let a = positions[link.source], let b = positions[link.target] else { continue }
+            for (id, p) in points where id != link.source && id != link.target {
+                if pointToSegmentDistance(p, a, b) < nodeRadius {
+                    crossings += 1
+                }
+            }
+        }
+        return crossings
+    }
+
+    /// Euclidean distance from `p` to the segment `a`–`b`.
+    private static func pointToSegmentDistance(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> Double {
+        let abX = Double(b.x - a.x)
+        let abY = Double(b.y - a.y)
+        let lengthSquared = abX * abX + abY * abY
+        if lengthSquared < 1e-12 {
+            return hypot(Double(p.x - a.x), Double(p.y - a.y))
+        }
+        var t = (Double(p.x - a.x) * abX + Double(p.y - a.y) * abY) / lengthSquared
+        t = min(max(t, 0), 1)
+        let cx = Double(a.x) + t * abX
+        let cy = Double(a.y) + t * abY
+        return hypot(Double(p.x) - cx, Double(p.y) - cy)
+    }
 }

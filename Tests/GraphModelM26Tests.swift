@@ -432,12 +432,18 @@ struct GraphModelM26Tests {
     // MARK: - Helpers
 
     private func waitForQuickLookDocument(_ model: GraphModel, id: String) async throws {
-        let deadline = Date().addingTimeInterval(2)
+        // 5s budget: the fetch is a stub call (0.02s in isolation) but the FULL
+        // suite saturates the cooperative pool — the grouped-arrangement sweeps
+        // run in parallel suites and can starve this poll loop past the old 2s
+        // deadline (~50% flake observed). A broken fetch never lands at ANY
+        // budget (the generation-guard tests cover correctness); this budget
+        // only absorbs scheduler contention.
+        let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
             if model.quickLookDocument?.id == id { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        Issue.record("quick-look document fetch did not land within 2s")
+        Issue.record("quick-look document fetch did not land within 5s")
     }
 }
 
