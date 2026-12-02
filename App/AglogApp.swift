@@ -40,7 +40,7 @@ struct AglogApp: App {
         // M2.8 evidence pass: the FIRST line of every log session identifies
         // the binary that produced it — no stale-bundle ambiguity ever again.
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        AglogTrace.event("launch", "version=\(version)", "pass=M2.6-inspector-tiers")
+        AglogTrace.event("launch", "version=\(version)", "pass=M2.10-toolbar-narrows")
     }
 
     var body: some Scene {
@@ -51,6 +51,16 @@ struct AglogApp: App {
                 .environment(inspectorModel)
                 .environment(libraryModel)
         }
+        // M2.10 (user-directed 2026-12-02): the window's MINIMUM WIDTH is
+        // enforced by the documented pair — the content root's
+        // `.frame(minWidth:)` (ContentView) + `.contentMinSize`
+        // (WindowResizability: "a minimum size that matches the minimum
+        // size of the window's content"). The number itself is DERIVED from
+        // the toolbar's intrinsic content (`GraphToolbarMetrics`, tested).
+        // The default size comfortably fits the full toolbar with the
+        // inspector presented — first launch shows the complete layout.
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 1280, height: 800)
         .commands {
             AglogCommands(model: graphModel, library: libraryModel)
         }

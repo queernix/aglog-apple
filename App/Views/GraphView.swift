@@ -30,6 +30,13 @@ import SwiftUI
 /// reveal with zoom — NFR-1 LOD); super-node labels always render (there are
 /// few); exploded members follow the NORMAL LOD policy. All interactive
 /// elements carry labels (NFR-4d).
+///
+/// M2.10 (user-directed 2026-12-02): the search field degrades instead of
+/// vanishing — below the feasible toolbar width it collapses into a
+/// magnifier button that expands it back (focus + held text restored), via
+/// the unit-tested `ToolbarSearchPresentation`; the field also drops the
+/// deprecated `.roundedBorder` form-field style for the context-sensitive
+/// default (the native toolbar-field look). See the toolbar MARK below.
 struct GraphView: View {
     @Environment(AppModel.self) private var appModel
 
@@ -50,6 +57,18 @@ struct GraphView: View {
     /// The secondary-click target, recorded by the event wiring just before
     /// the context menu presents (M2.7) — node / group super-node / canvas.
     @State private var contextTarget: GraphContextTarget = .canvas
+    /// M2.10: the search field's presentation (collapse-to-button below the
+    /// feasible toolbar width — the value type's rules are unit-tested; this
+    /// view only feeds it geometry/activity and renders its decision).
+    @State private var searchPresentation = ToolbarSearchPresentation()
+    /// M2.10: focuses the expanded search field when the collapsed magnifier
+    /// button expands it (the `focusRequested` one-shot).
+    @FocusState private var searchFieldFocused: Bool
+    /// M2.10: the measured content widths of the toolbar's flexible items
+    /// (type filter, group-by, recenter, toggle-inspector) — the collapse
+    /// threshold adapts to whatever they ACTUALLY render at instead of a
+    /// guess (see `updateSearchPresentation`).
+    @State private var measuredToolbarItemWidths: [String: CGFloat] = [:]
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -93,6 +112,17 @@ struct GraphView: View {
         }
         .onGeometryChange(for: CGSize.self) { proxy in proxy.size } action: { size in
             model.canvasSize = size
+            // M2.10: the toolbar section above this content shares its width,
+            // so the content's geometry drives the search presentation.
+            updateSearchPresentation()
+        }
+        .onChange(of: model.searchText) { _, _ in
+            // Held text keeps a manually expanded field up at narrow widths.
+            updateSearchPresentation()
+        }
+        .onChange(of: searchFieldFocused) { _, _ in
+            // Blurring a cleared field at a narrow width folds it back.
+            updateSearchPresentation()
         }
         .onChange(of: model.layoutEpoch) {
             fitToContentIfNeeded()
@@ -701,10 +731,62 @@ struct GraphView: View {
         // field — the convicted "buttons inside the search box" geometry.
         ToolbarSpacer(.fixed)
         // The search field, FAR TRAILING (user directive), alone in its
-        // capsule, fixed 170pt wide.
+        // capsule, fixed 170pt wide — or, below the feasible toolbar width,
+        // the magnifier button that expands it back (M2.10: the field never
+        // silently vanishes; it degrades and returns).
         ToolbarItem {
+            searchItem
+        }
+    }
+
+    // MARK: - M2.10 search presentation (window min + collapse-to-button)
+
+    /// Re-evaluates the search presentation for the current layout: the
+    /// toolbar section over this content shares its width, the collapse
+    /// threshold comes from the MEASURED widths of the flexible items
+    /// (fallback estimate until measured), and the field counts as active
+    /// while focused or holding text. See `ToolbarSearchPresentation` for
+    /// the (unit-tested) rules.
+    private func updateSearchPresentation() {
+        let measured = measuredToolbarItemWidths.values.map { $0 }
+        searchPresentation.update(
+            availableWidth: model.canvasSize?.width,
+            feasibleWidth: GraphToolbarMetrics.feasibleToolbarWidth(itemWidths: measured),
+            fieldActive: searchFieldFocused || !model.searchText.isEmpty
+        )
+    }
+
+    /// The search toolbar item in its two presentations — the field, or
+    /// (below the feasible toolbar width) the magnifier button that expands
+    /// it back. BOTH carry the `toolbar.search` identifier: the search
+    /// affordance exists at EVERY width (the XCUI gates query it cold),
+    /// which is the fix for the reported "field disappears entirely" — the
+    /// fixed-width field used to be dropped by the toolbar layout once it
+    /// stopped fitting.
+    @ViewBuilder
+    private var searchItem: some View {
+        if searchPresentation.isCollapsed {
+            collapsedSearchButton
+        } else {
             searchField
         }
+    }
+
+    /// The collapsed search: a magnifier button that expands the field back
+    /// (rearranging the toolbar) — the user's chosen degradation, per the
+    /// HIG's trailing-edge rule ("items on the trailing edge remain visible
+    /// at all window sizes"). The system's overflow menu stays the last
+    /// resort for anything else.
+    private var collapsedSearchButton: some View {
+        Button {
+            searchPresentation.expandRequested()
+        } label: {
+            Label("Search", systemImage: "magnifyingglass")
+        }
+        .accessibilityLabel("Search labels or ids")
+        .help("Expand the search field")
+        .disabled(!model.hasPayload)
+        .modifier(ToolbarTag(id: "toolbar.search"))
     }
 
     /// Tag a toolbar item: the XCUI geometry gates query the identifier, and
@@ -762,14 +844,58 @@ struct GraphView: View {
     /// `ToolbarSpacer(.fixed)` upstream ends the shared Liquid Glass capsule
     /// so the field's glass background contains ONLY the field — both were
     /// implicated in the neighbors-inside-the-search-box report.
+    ///
+    /// M2.10 STYLING (the off-center, overly-opaque placeholder report): the
+    /// field no longer forces `.roundedBorder` — that style is DEPRECATED on
+    /// the current SDK and is the FORM-field look (an opaque, bordered
+    /// NSTextField with its own placeholder metrics) that did not match the
+    /// neighbors' Liquid Glass capsules. The field now uses the
+    /// context-sensitive default (`.automatic` — "the recommended style
+    /// based on the current platform and the text field's context within
+    /// the view hierarchy"), which in a macOS 26 toolbar renders the native
+    /// toolbar-field look.
     private var searchField: some View {
         @Bindable var model = model
         return TextField("Search labels or ids", text: $model.searchText)
-            .textFieldStyle(.roundedBorder)
-            .frame(width: 170)
+            .textFieldStyle(.automatic)
+            .frame(width: GraphToolbarMetrics.searchFieldWidth)
+            .focused($searchFieldFocused)
+            .onAppear {
+                // M2.10: expanding from the collapsed button requests focus
+                // — consume it when the field mounts so the expanded field is
+                // keyboard-ready (text survives in the model untouched).
+                if searchPresentation.focusRequested {
+                    searchFieldFocused = true
+                    searchPresentation.focusConsumed()
+                }
+            }
             .accessibilityLabel("Search labels or ids")
             .disabled(!model.hasPayload)
             .modifier(ToolbarTag(id: "toolbar.search"))
+    }
+
+    /// M2.10: records a flexible toolbar item's measured content width (the
+    /// collapse threshold adapts to the real rendering instead of a guess).
+    private func measuredWidth(id: String) -> some ViewModifier {
+        MeasuredToolbarItemWidth { width in
+            if measuredToolbarItemWidths[id] != width {
+                measuredToolbarItemWidths[id] = width
+                updateSearchPresentation()
+            }
+        }
+    }
+
+    /// The measurement half of `measuredWidth(id:)` (SwiftUI has no
+    /// lightweight "inspect a child's width" modifier on the parent).
+    private struct MeasuredToolbarItemWidth: ViewModifier {
+        let onChange: (CGFloat) -> Void
+        func body(content: Content) -> some View {
+            content.onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { width in
+                onChange(width)
+            }
+        }
     }
 
     /// Recenter (⇧⌘R — the shortcut is owned by the View menu, M2.7; the
@@ -784,6 +910,7 @@ struct GraphView: View {
         .help("Recenter (⇧⌘R) — centers the current selection, else the graph, at the current zoom")
         .disabled(!model.hasPayload)
         .modifier(ToolbarTag(id: "toolbar.recenter"))
+        .modifier(measuredWidth(id: "recenter"))
     }
 
     /// Inspector toggle (moved out of the in-content trailing overlay — the
@@ -797,6 +924,7 @@ struct GraphView: View {
         .accessibilityLabel("Toggle inspector")
         .help("Show or hide the inspector")
         .modifier(ToolbarTag(id: "toolbar.toggleInspector"))
+        .modifier(measuredWidth(id: "toggleInspector"))
     }
 
     /// Type filters with Select All / Deselect All (live-user addition).
@@ -822,6 +950,7 @@ struct GraphView: View {
         }
         .accessibilityLabel("Node type filters")
         .disabled(!model.hasPayload)
+        .modifier(measuredWidth(id: "typeFilter"))
     }
 
     /// Group by: None / Project / Session / Kind / Semantic (M2.6 enables
@@ -845,6 +974,7 @@ struct GraphView: View {
         .accessibilityLabel("Group nodes by project, session, kind, or semantic cluster")
         .help("Aggregates nodes into labeled super-nodes; double-click a super-node to explode it")
         .disabled(!model.hasPayload)
+        .modifier(measuredWidth(id: "groupBy"))
     }
 
     /// The k control (M2.6): Default omits the `k` parameter (the server's

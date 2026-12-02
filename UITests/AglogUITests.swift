@@ -1,6 +1,6 @@
 import XCTest
 
-/// M2.8 THE MACHINE'S EYES: XCUI geometry gates over the live app.
+/// M2.8→M2.10 THE MACHINE'S EYES: XCUI geometry gates over the live app.
 ///
 /// Three rounds of unit/seam fixes stayed green while the live user reported
 /// the same pan + toolbar symptoms — the tests drove seams, not the real
@@ -23,6 +23,15 @@ import XCTest
 ///     the trace (`~/Library/Logs/aglog-trace.log`) must show the applied pan
 ///     equal to the pointer displacement in BOTH cases (velocity-independent,
 ///     mouse-anchored, absolute).
+/// (f) M2.10 TOOLBAR SHIFTS WITH THE INSPECTOR (the binding spec: "when you
+///     open the inspector the toolbar items should slide to the left to
+///     make room… the toolbar's width should reduce by the same amount as
+///     the panel slides in") — toggling the inspector must MOVE the detail
+///     toolbar items' frames by the panel width (~270), read from the
+///     trace around the `inspector_toggle` event exactly the way (e) reads
+///     pan events. A build where the panel merely overlays the toolbar
+///     writes NO toolbar frame events on toggle — the convicted M2.9
+///     signature — and fails here deterministically.
 final class AglogUITests: XCTestCase {
     /// The app's server + auth facts (see the aglog-apple-client skill).
     private static let baseURL = "http://127.0.0.1:8787"
@@ -451,6 +460,114 @@ final class AglogUITests: XCTestCase {
         XCTAssertTrue(exportItem.isEnabled, "with a project selected the export must enable")
     }
 
+    // MARK: - M2.10: the toolbar narrows WITH the inspector (gate f)
+
+    /// THE BINDING SPEC, machine-checked: "When you open the inspector the
+    /// toolbar items should slide to the left to make room. i.e., the
+    /// toolbar's width should reduce by the same amount as the panel slides
+    /// in." Toggling the inspector must move the detail toolbar items by
+    /// the panel width (~270) — asserted as frame-event DELTAS in the
+    /// trace around each `inspector_toggle`, the same evidence file the
+    /// pan gate (e) reads. The convicted overlay builds produced the
+    /// opposite signature: the panel slides at constant width while NO
+    /// toolbar frame event fires — which fails here as "no reflow".
+    ///
+    /// Search text is held in the field for the whole toggle sequence: an
+    /// active search pins the field expanded at any width (the M2.10
+    /// collapse rule), so the deltas measure the toolbar's slide, not the
+    /// field's own collapse/expand width change.
+    func testToolbarItemsShiftByPanelWidthOnInspectorToggle() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+        let canvas = app.descendants(matching: .any)["graph.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30), "graph canvas must exist")
+
+        // Open the inspector, then hold text in the search field (expands it
+        // if the collapsed button is showing, and pins it expanded).
+        let toggle = app.buttons["toolbar.toggleInspector"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "toolbar toggle-inspector button must exist")
+        let inspector = app.descendants(matching: .any)["inspector.panel"]
+        if !inspector.exists { toggle.click() }
+        XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
+
+        let search = app.descendants(matching: .any)["toolbar.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5), "the search affordance must exist at every width")
+        search.firstMatch.click() // expands + focuses if collapsed; harmless if the field
+        Thread.sleep(forTimeInterval: 0.3)
+        let searchField = app.descendants(matching: .any)["toolbar.search"]
+        searchField.firstMatch.click()
+        app.windows.firstMatch.typeText("x")
+        Thread.sleep(forTimeInterval: 0.5) // let frames settle
+
+        // CLOSE: the detail region (and its toolbar section) grows by the
+        // panel width — the trailing items slide RIGHT by ~270.
+        let beforeClose = currentTraceSequence()
+        toggle.click()
+        XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
+        Thread.sleep(forTimeInterval: 0.6) // let the frame events land
+        try assertToolbarSlide(since: beforeClose, direction: .right)
+
+        // REOPEN: the panel returns — the items slide LEFT by ~270.
+        let beforeOpen = currentTraceSequence()
+        toggle.click()
+        XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present again")
+        Thread.sleep(forTimeInterval: 0.6)
+        try assertToolbarSlide(since: beforeOpen, direction: .left)
+
+        // The content regression stays pinned: the canvas narrows with the
+        // panel on open (it already did in the user's trace — keep it so).
+        let canvasEvents = try traceLines(since: beforeOpen)
+            .filter { $0.contains("ev=frame") && $0.contains("id=graph.canvas") }
+        if canvasEvents.count >= 2,
+           let firstX = frameX(in: canvasEvents[0]),
+           let lastX = frameX(in: canvasEvents[canvasEvents.count - 1]) {
+            let delta = abs(lastX - firstX)
+            XCTAssertLessThanOrEqual(
+                abs(delta - 270), 20,
+                "canvas must narrow by the panel width on open (Δ=\(delta))"
+            )
+        } else {
+            XCTFail("canvas frame events missing on inspector open — the content no longer reflows")
+        }
+    }
+
+    private enum ToolbarSlideDirection { case left, right }
+
+    /// The core gate (f) assertion: every trailing toolbar item's frame
+    /// must MOVE by ~270 in the toggle's direction — a missing frame event
+    /// for an item means the toolbar never reflowed around the panel (the
+    /// convicted overlay signature).
+    private func assertToolbarSlide(since sequence: Int, direction: ToolbarSlideDirection) throws {
+        let lines = try traceLines(since: sequence)
+        let toggleEvents = lines.filter { $0.contains("ev=inspector_toggle") }
+        XCTAssertTrue(
+            toggleEvents.contains { field("presented", in: $0) == (direction == .left ? "1" : "0") },
+            "the inspector_toggle event for this phase must land in the trace"
+        )
+
+        for id in ["toolbar.search", "toolbar.recenter", "toolbar.toggleInspector"] {
+            let frameEvents = lines.filter { $0.contains("ev=frame") && $0.contains("id=\(id) ") }
+            guard frameEvents.count >= 2,
+                  let firstX = frameX(in: frameEvents[0]),
+                  let lastX = frameX(in: frameEvents[frameEvents.count - 1]) else {
+                XCTFail(
+                    "\(id): no frame reflow on inspector toggle — the toolbar did not move with the panel "
+                        + "(the convicted overlay signature; expected \(frameEvents.count) events ≥ 2)"
+                )
+                continue
+            }
+            let delta = lastX - firstX
+            let expected: CGFloat = direction == .left ? -270 : 270
+            XCTAssertLessThanOrEqual(
+                abs(delta - expected), 20,
+                "\(id) must slide \(direction == .left ? "left" : "right") by the panel width on toggle "
+                    + "(Δx=\(delta), expected ≈\(expected))"
+            )
+        }
+    }
+
     // MARK: - Trace plumbing
 
     private var traceURL: URL {
@@ -493,5 +610,14 @@ final class AglogUITests: XCTestCase {
         let numbers = rest.split(whereSeparator: { ",)h".contains($0) }).compactMap { Double($0) }
         guard numbers.count >= 2 else { return nil }
         return CGSize(width: numbers[0], height: numbers[1])
+    }
+
+    /// The x-origin of a frame event's `rect=(x=…,y=…,w=…,h=…)` value
+    /// (gate f reads slide deltas as frame x-origin deltas).
+    private func frameX(in line: String) -> CGFloat? {
+        guard let rect = field("rect", in: line) else { return nil }
+        guard let xRange = rect.range(of: "x=") else { return nil }
+        let digits = rect[xRange.upperBound...].prefix { !$0.isWhitespace && $0 != "," }
+        return Double(digits).map { CGFloat($0) }
     }
 }

@@ -45,25 +45,24 @@ enum Destination: String, Hashable, CaseIterable, Identifiable {
 /// overlap bug; FR-7's search is a plain toolbar TextField driving the same
 /// model text). No custom backgrounds behind the toolbar/inspector (§6.1).
 ///
-/// M2.9 INSPECTOR ATTACHMENT (CONVICTED BY THE USER'S TRACE, 2026-12-02):
-/// the M2.8 build attached `.inspector` inside the split view's DETAIL
-/// builder — the WWDC23-10161 "detail column" construction — and the live
-/// trace proved that on this macOS it presents as an OVERLAY: the panel
-/// slides left 261pt at constant width (x 1803→1542→1812, w=270 throughout)
-/// while NO content.detail / toolbar.* / canvas frame event fires — the
-/// canvas and toolbar never reflow, the panel just slides over them
-/// ("Inspector still overlaps rather than pushing"). The fix is the OTHER
-/// WWDC23-10161 sanctioned construction for split views: the inspector
-/// "placed entirely outside the navigation structure" — attached at the
-/// ROOT of the NavigationSplitView — where it is a full-height trailing
-/// COLUMN the split view lays out around: sidebar + detail narrow by the
-/// column's width, and the toolbar sections declared inside the narrowed
-/// columns reflow with them. The column width is pinned to 270 (the exact
-/// width the user's trace already shows) so the acceptance grep is
-/// deterministic. If THIS construction still overlays on the user's
-/// machine, the remaining fallback is a manual two-column detail layout
-/// (an animated-width trailing region that participates in layout) —
-/// next round, not this one.
+/// M2.9→M2.10 INSPECTOR ATTACHMENT + THE TOOLBAR SECTION RULE: the M2.8
+/// build attached `.inspector` inside the split view's DETAIL builder and
+/// the live trace proved that on this macOS it presents as an OVERLAY (the
+/// panel slides at constant width, zero content reflow). M2.9 moved to the
+/// OTHER WWDC23-10161 sanctioned construction — the inspector "entirely
+/// outside the navigation structure", attached at the split view's ROOT —
+/// and the user's trace verified the CONTENT narrows around the column…
+/// but the WINDOW TOOLBAR BAND did not: with no toolbar content declared
+/// inside the inspector's builder, the inspector claims no toolbar
+/// SECTION, so the split view's toolbar spans to the window edge and the
+/// full-height panel covers the trailing items (the 5th report).
+/// M2.10 completes the construction the way WWDC23-10161 documents:
+/// toolbar content declared WITHIN the inspector's view builder is placed
+/// "in the section of the toolbar above the inspector" — one real item
+/// (the Tier-3 pop-out escalation) claims that section, the main content's
+/// toolbar now ends at the panel's leading edge, and the detail's items
+/// slide left by the panel width on toggle. The column width stays pinned
+/// to 270 so the acceptance grep reads a deterministic ~270 delta.
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
     /// The graph scene's model, created by `AglogApp` (M2.7) so the menu bar
@@ -94,10 +93,20 @@ struct ContentView: View {
         // here — in a VSTACK, not an overlay: the banner PUSHES the split
         // view down instead of z-fighting any view-local banner (the
         // one-surface-per-purpose rule holds by construction, not by luck).
+        //
+        // M2.10 WINDOW MINIMUM WIDTH (user-directed 2026-12-02): the root's
+        // min frame + `.windowResizability(.contentMinSize)` (AglogApp) is
+        // the documented pair that makes the window's minimum size match
+        // the content's minimum — `GraphToolbarMetrics.minimumWindowWidth`
+        // is DERIVED (sidebar budget + the toolbar's intrinsic content at
+        // the smallest useful layout + margin; unit-tested), never a magic
+        // number. Below what this window can offer, the search field
+        // degrades to a button instead of being dropped (GraphView).
         VStack(spacing: 0) {
             exportBanner
             splitView
         }
+        .frame(minWidth: GraphToolbarMetrics.minimumWindowWidth)
         .task {
             await appModel.run()
         }
@@ -149,17 +158,44 @@ struct ContentView: View {
                     }
                 )
         }
-        // M2.9 (see the header): the inspector attaches at the ROOT of the
-        // split view — WWDC23-10161's "entirely outside the navigation
-        // structure" construction. Here it is a full-height trailing COLUMN:
-        // the split view (sidebar + detail, including the detail's toolbar
-        // sections) narrows around it instead of the panel sliding over an
-        // unreflowed detail. The width is pinned to 270 — the exact width of
-        // the convicted build — so the user's verification grep reads a
-        // deterministic ~270 delta on the canvas/toolbar frames.
+        // M2.9→M2.10 (see the header): the inspector attaches at the ROOT of
+        // the split view — WWDC23-10161's "entirely outside the navigation
+        // structure" construction (Apple's own Landmarks macOS sample,
+        // WWDC25-323, attaches it here too): a full-height trailing COLUMN
+        // the split view lays out around — the user's trace already proved
+        // the CONTENT narrows by it (canvas frames track the panel).
+        //
+        // M2.10 — THE TOOLBAR SECTION RULE, the piece the M2.9 build was
+        // missing (the 5th-report conviction: "The inspector is on top of
+        // the toolbar container instead of compressing the width of the
+        // toolbar container"). WWDC23-10161, verbatim mechanics: "The
+        // toolbar item will appear in the section of the toolbar above the
+        // inspector because it's declared within the inspector's view
+        // builder"; "If the inspector has toolbar content, that content
+        // will be placed in a toolbar section specifically for the
+        // inspector." An inspector that declares NO toolbar content claims
+        // NO section — so the split view's toolbar spans to the window's
+        // trailing edge and the full-height panel covers its trailing
+        // items (the exact conviction; the same rule holds for split-view
+        // columns, where a column without toolbar content gets no section
+        // of its own). Declaring one real item BELOW claims the section:
+        // the main content's toolbar now ENDS at the panel's leading edge,
+        // so presenting the inspector narrows the toolbar band by the
+        // panel width and the items declared inside the detail (search,
+        // recenter, toggle-inspector) slide left by ~270 — the user's
+        // binding spec, natively ("the toolbar's width should reduce by
+        // the same amount as the panel slides in").
         .inspector(isPresented: $model.inspectorPresented) {
             InspectorView(model: inspectorModel, rootID: model.selection)
                 .inspectorColumnWidth(270)
+                // The section claim (see above): one real ToolbarItem —
+                // the Tier-3 escalation, which the mouse-first rule wants
+                // visible anyway ("if it isn't obvious, it isn't there").
+                .toolbar {
+                    ToolbarItem {
+                        inspectorPopoutButton
+                    }
+                }
                 // M2.8 evidence: the inspector panel's global frame (the
                 // geometry the toolbar no-overlap gates and the trace
                 // compare the toolbar items against), + the XCUI identifier
@@ -194,6 +230,41 @@ struct ContentView: View {
         .onChange(of: graphModel.inspectorPresented) { _, presented in
             AglogTrace.event("inspector_toggle", "presented=\(presented ? 1 : 0)")
         }
+    }
+
+    // MARK: - M2.10 the inspector's own toolbar section
+
+    /// The item that CLAIMS the inspector's toolbar section (WWDC23-10161:
+    /// content declared in the inspector's view builder lands in "the
+    /// section of the toolbar above the inspector" — without it the split
+    /// view's toolbar spans the window and the panel covers its trailing
+    /// items, the 5th-report conviction). The payload is the Tier-3
+    /// escalation, surfacing the pop-out panel with a visible control for
+    /// the first time (previously View-menu/context-menu only — the
+    /// mouse-first rule: "if it isn't obvious, it isn't there"), driving
+    /// the SAME model path as the menu and context items.
+    private var inspectorPopoutButton: some View {
+        Button {
+            graphModel.showInspectorPanel()
+        } label: {
+            Label("Show Inspector as Panel", systemImage: "rectangle.on.rectangle")
+        }
+        .accessibilityLabel("Show inspector as panel")
+        .help("Open this inspector as a standalone panel window")
+        .disabled(!graphModel.hasPayload)
+        .accessibilityIdentifier("inspector.toolbar.popout")
+        .background(
+            // Same evidence loop as the GraphView toolbar tags: the section
+            // item's frame is the before/after the inspector-toggle grep
+            // reads for the inspector's own band.
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { AglogTrace.frame("inspector.toolbar.popout", geo.frame(in: .global)) }
+                    .onChange(of: geo.frame(in: .global)) { _, rect in
+                        AglogTrace.frame("inspector.toolbar.popout", rect)
+                    }
+            }
+        )
     }
 
     // MARK: - FR-10 export surface (app-level; see the VStack note in `body`)
