@@ -1,19 +1,26 @@
 import SwiftUI
 
-/// FR-4/FR-5/FR-6/FR-7 (+ M2.5a navigation & aggregation): the graph view —
-/// SwiftUI `Canvas` rendering of force-laid-out nodes (labeled circles
-/// colored by node type, or counted super-nodes when grouped) and edges
-/// (lines, color varying by rel), with pan / pointer-centered zoom / node
-/// drag / hover highlight / click-select, toolbar time-window + type filters,
-/// `.searchable` label search with non-matching nodes dimmed, and the M2.5a
-/// affordances: a visible zoom slider + −/+ buttons, scroll-wheel zoom (plain
-/// wheel; ⌘+wheel pans), ⌘+/⌘− keyboard zoom, ⌘0 fit-to-view, a Recenter
-/// button (⇧⌘R), and a "Group by" control (None/Project/Session/Kind + the
-/// reserved, disabled Semantic slot).
+/// FR-4/FR-5/FR-6/FR-7 (+ M2.5a navigation & aggregation, M2.7 affordances):
+/// the graph view — SwiftUI `Canvas` rendering of force-laid-out nodes
+/// (labeled circles colored by node type, or counted super-nodes when
+/// grouped) and edges (lines, color varying by rel), with pan /
+/// pointer-centered zoom / node drag / hover highlight / click-select,
+/// toolbar time-window + type filters + search (label search with
+/// non-matching nodes dimmed — FR-7), the M2.5a affordances (a visible zoom
+/// slider + −/+ buttons, scroll-wheel zoom, ⌘+/⌘− keyboard zoom, ⌘0
+/// fit-to-view, a Recenter button ⇧⌘R, and a "Group by" control), and the
+/// M2.7 affordances: the exploded-group visual binding (a translucent convex-hull region per
+/// exploded group plus dashed super-node→member spokes, all under the
+/// content), secondary-click context menus per target (node / super-node /
+/// canvas), and menu-bar integration (the View menu drives the same model
+/// paths as the on-canvas controls).
 ///
-/// ONE source of truth: every input modality drives the single
-/// `GraphViewport` value (`@State viewport`) — slider, buttons, keyboard,
-/// wheel, pinch and drag-pan are the same tested transform.
+/// ONE source of truth: every input modality drives the single `GraphViewport`
+/// value held by `GraphModel` (`model.viewport`) — slider, buttons, wheel,
+/// pinch, drag-pan, keyboard shortcuts, the menu bar, and the context menu
+/// are the same tested transform. The keyboard shortcuts (⌘+/⌘−/⌘0/⇧⌘R) are
+/// owned by the menu bar (M2.7); the on-canvas buttons keep their visible
+/// labels/help but no longer register the shortcuts themselves.
 ///
 /// Rendering notes (spec §6.1/NFR-1): the canvas is the CONTENT layer — no
 /// custom backgrounds behind the toolbar/inspector; the floating zoom control
@@ -21,16 +28,16 @@ import SwiftUI
 /// treatment as M2's banners). Labels are decluttered via `LabelPolicy`
 /// (priority + landmark nodes always labeled, progressive collision-aware
 /// reveal with zoom — NFR-1 LOD); super-node labels always render (there are
-/// few). All interactive elements carry labels (NFR-4d).
+/// few); exploded members follow the NORMAL LOD policy. All interactive
+/// elements carry labels (NFR-4d).
 struct GraphView: View {
     @Environment(AppModel.self) private var appModel
 
     let model: GraphModel
-    @Binding var selection: String?
 
-    // Interaction state (view-local; FR-5 pan/zoom persist for the session).
-    /// THE pan/zoom state — one GraphViewport for every input modality.
-    @State private var viewport = GraphViewport()
+    // Interaction WIRING (view-local): the state it drives lives in the
+    // model (M2.7 hoist) — pan/zoom in `model.viewport`, selection in
+    // `model.selection` (FR-5 pan/zoom persist for the session).
     /// The drag-pan wiring seam (M2.5a retest fix): converts DragGesture's
     /// cumulative translations into exact per-event deltas — the seam tests
     /// pin fast/slow event sequences landing identically.
@@ -38,39 +45,16 @@ struct GraphView: View {
     @State private var draggedNodeID: String?
     @State private var hoveredNodeID: String?
     @State private var lastMagnification: CGFloat = 1
-    @State private var canvasSize: CGSize?
     @State private var didAutoFit = false
     @State private var doubleClick = DoubleClickDetector()
-
-    /// Wheel-up (one notch ≈ 10pt of scroll delta) zooms in by this factor —
-    /// the maps-app feel; trackpad deltas arrive continuously and zoom smoothly.
-    private static let wheelZoomStep: CGFloat = 1.2
-    private static let wheelNotchPoints: CGFloat = 10
-    /// The −/+ buttons' and ⌘+/⌘−'s zoom step.
-    private static let keyboardZoomStep: CGFloat = 1.25
+    /// The secondary-click target, recorded by the event wiring just before
+    /// the context menu presents (M2.7) — node / group super-node / canvas.
+    @State private var contextTarget: GraphContextTarget = .canvas
 
     var body: some View {
         ZStack(alignment: .top) {
             content
-            // In-content control bar (M2.5a retest fix): the graph view OWNS
-            // all of its controls — time window, type filters, group-by,
-            // search, recenter — inside the detail column the inspector
-            // narrows, so nothing can ever overlap the inspector panel.
-            // (Window-level toolbar items and `.searchable`'s window field
-            // laid out at full window width regardless of `.inspector`.)
-            //
-            // Disconnected-state fix (live-user retest): the bar renders only
-            // when a payload exists (decision: graph controls do nothing
-            // without data — the connection surface shows alone), and every
-            // state view fills the space so the bar can never end up in a
-            // mid-canvas cluster (the collapsed-ZStack centering bug).
-            VStack(spacing: 8) {
-                if showsGraphSurface {
-                    controlBar
-                }
-                banners
-            }
-            .padding(EdgeInsets(top: 8, leading: 8, bottom: 0, trailing: 8))
+            banners
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .bottomTrailing) {
@@ -78,10 +62,18 @@ struct GraphView: View {
                 zoomOverlay
             }
         }
+        .toolbar {
+            graphToolbar
+        }
         #if os(macOS)
-        .background(GraphWheelCatcher { delta, location, commandPressed in
-            handleWheel(delta: delta, location: location, commandPressed: commandPressed)
-        })
+        .background(GraphEventCatcher(
+            onWheel: { delta, location, commandPressed in
+                model.handleWheel(delta: delta, location: location, commandPressed: commandPressed)
+            },
+            onRightClick: { location in
+                handleRightClick(location)
+            }
+        ))
         #endif
         .task {
             // (Re)fetch on appearance only when there is nothing to show yet —
@@ -89,7 +81,7 @@ struct GraphView: View {
             if model.payload == nil { await model.load() }
         }
         .onGeometryChange(for: CGSize.self) { proxy in proxy.size } action: { size in
-            canvasSize = size
+            model.canvasSize = size
         }
         .onChange(of: model.layoutEpoch) {
             fitToContentIfNeeded()
@@ -174,7 +166,7 @@ struct GraphView: View {
 
     /// The graph controls render only when a payload exists: without data
     /// they do nothing, and the disconnected/unconfigured surface shows the
-    /// connection message alone (live-user retest decision).
+    // connection message alone (live-user retest decision).
     private var showsGraphSurface: Bool {
         model.payload != nil
     }
@@ -225,16 +217,57 @@ struct GraphView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
 
-    // MARK: - Canvas (FR-4 rendering + M2.5a super-nodes)
+    // MARK: - Canvas (FR-4 rendering + M2.5a super-nodes + M2.7 group binding)
 
     private var canvasBody: some View {
         Canvas { context, _ in
+            let viewport = model.viewport
             let displayNodes = model.displayNodes
             let matchedIDs = model.matchedDisplayIDs
             let positions = displayPositions(displayNodes)
-            let selectedGroupID = selection.flatMap { model.groupID(containing: $0) }
+            let selectedGroupID = model.selection.flatMap { model.groupID(containing: $0) }
 
-            // Edges first (lines under circles), colored by rel (FR-4).
+            // M2.7 exploded-group visual binding (USER-DIRECTED 2026-12-02:
+            // "when groups explode, there should be some visual indication of
+            // the grouping beyond just having them surrounding the group node"):
+            // a translucent convex-hull region in the group's dominant-type
+            // color plus dashed super-node→member membership spokes — drawn
+            // UNDER every node and edge, scaling with zoom (the hull padding
+            // follows the drawn node radius, so the boundary always clears
+            // the member circles at any zoom level).
+            for region in model.explodedGroupRegions {
+                let color = NodeTypeColor.color(for: region.colorType)
+                // Search dimming: dim the binding only when neither the group
+                // nor any member matches (the same rule edges follow).
+                let regionDimmed = matchedIDs.map { matches in
+                    !(matches.contains(region.groupID) || region.memberIDs.contains(where: matches.contains))
+                } ?? false
+                let padding = GraphViewport.nodeRadius(at: viewport.scale) + 6
+                let hullPath = region.hull
+                    .transformed { viewport.toView($0) }
+                    .path(padding: padding, cornerRadius: padding * 0.5)
+                context.fill(hullPath, with: .color(color.opacity(regionDimmed ? 0.03 : 0.10)))
+                context.stroke(
+                    hullPath,
+                    with: .color(color.opacity(regionDimmed ? 0.10 : 0.30)),
+                    lineWidth: 1.5
+                )
+                // Membership spokes: the intra-group edges aggregation drops,
+                // re-rendered as STRUCTURE (dashed, subtle) — not data edges.
+                let superCenter = viewport.toView(region.superNodePosition)
+                for member in region.memberPositions {
+                    var spoke = Path()
+                    spoke.move(to: superCenter)
+                    spoke.addLine(to: viewport.toView(member))
+                    context.stroke(
+                        spoke,
+                        with: .color(color.opacity(regionDimmed ? 0.08 : 0.35)),
+                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                    )
+                }
+            }
+
+            // Edges (lines under circles), colored by rel (FR-4).
             for link in model.displayLinks {
                 guard let source = positions[link.source],
                       let target = positions[link.target]
@@ -269,7 +302,7 @@ struct GraphView: View {
                 let radius = drawnRadius(for: node)
                 let dimmed = matchedIDs.map { !$0.contains(node.id) } ?? false
                 let isHovered = hoveredNodeID == node.id
-                let isSelected = selection == node.id
+                let isSelected = model.selection == node.id
                     || (node.isSuper && selectedGroupID == node.id)
                 let fillOpacity: Double = dimmed ? 0.15 : 1
 
@@ -310,10 +343,11 @@ struct GraphView: View {
             // Labels last, decluttered (FR-4 + NFR-1 LOD): priority nodes
             // (selected/hovered/search-matched — plus the group holding the
             // selection) and landmark hubs are always labeled; super-nodes are
-            // always labeled (there are few); the rest appear progressively as
-            // the user zooms, with collision-aware hiding in between.
+            // always labeled (there are few); exploded members follow the
+            // NORMAL policy — the rest appear progressively as the user zooms,
+            // with collision-aware hiding in between.
             var priorityIDs = Set<String>()
-            if let selected = selection { priorityIDs.insert(selected) }
+            if let selected = model.selection { priorityIDs.insert(selected) }
             if let group = selectedGroupID { priorityIDs.insert(group) }
             if let hovered = hoveredNodeID { priorityIDs.insert(hovered) }
             if let matched = matchedIDs { priorityIDs.formUnion(matched) }
@@ -340,6 +374,10 @@ struct GraphView: View {
         .gesture(dragGesture)
         .simultaneousGesture(magnifyGesture)
         .simultaneousGesture(tapGesture)
+        // M2.7: one context menu for the whole canvas — the event wiring
+        // records the secondary-click target just before this presents, so
+        // the menu content maps node / super-node / canvas affordances.
+        .contextMenu { contextMenuContent }
         #if os(macOS)
         .onContinuousHover { phase in
             switch phase {
@@ -361,19 +399,6 @@ struct GraphView: View {
         return positions
     }
 
-    /// The content bounds in graph space (what fit/recenter/clamp measure).
-    private var contentBounds: CGRect {
-        var minX = CGFloat.greatestFiniteMagnitude, minY = CGFloat.greatestFiniteMagnitude
-        var maxX = -CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
-        for node in model.displayNodes {
-            guard let position = model.position(of: node.id) else { continue }
-            minX = min(minX, position.x); maxX = max(maxX, position.x)
-            minY = min(minY, position.y); maxY = max(maxY, position.y)
-        }
-        guard minX <= maxX, minY <= maxY else { return .zero }
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-    }
-
     // MARK: - Gestures (FR-5; pan = the M2.5a 1:1 fix)
 
     /// One drag does both jobs: start on a node's DRAWN body (no pointer slop
@@ -389,20 +414,23 @@ struct GraphView: View {
                     if let hit = hitTest(value.startLocation, slop: 0) {
                         draggedNodeID = hit
                     } else {
-                        panSession.begin(from: viewport)
+                        panSession.begin(from: model.viewport)
                     }
                 }
                 if let id = draggedNodeID {
                     // Node drags clamp to the visible canvas (+ slop): a
                     // mis-grabbed hub can never carry part of the graph away.
-                    let target = viewport.clampedNode(viewport.toGraph(value.location), in: canvasSize ?? .zero)
+                    let target = model.viewport.clampedNode(
+                        model.viewport.toGraph(value.location),
+                        in: model.canvasSize ?? .zero
+                    )
                     model.moveNode(id, to: target)
                 } else if let updated = panSession.update(
                     cumulative: CGSize(width: value.translation.width, height: value.translation.height),
-                    rubberBanding: contentBounds,
-                    in: canvasSize ?? .zero
+                    rubberBanding: model.contentBounds,
+                    in: model.canvasSize ?? .zero
                 ) {
-                    viewport = updated
+                    model.viewport = updated
                 }
             }
             .onEnded { _ in
@@ -419,7 +447,7 @@ struct GraphView: View {
             .onChanged { value in
                 let factor = value.magnification / lastMagnification
                 lastMagnification = value.magnification
-                zoom(by: factor, around: value.startLocation)
+                model.zoom(by: factor, around: value.startLocation)
             }
             .onEnded { _ in
                 lastMagnification = 1
@@ -442,130 +470,119 @@ struct GraphView: View {
                         select(id)
                     }
                 } else {
-                    selection = nil
+                    model.selection = nil
                 }
             }
     }
 
-    // MARK: - Wheel, keyboard, buttons, slider (all → GraphViewport)
+    // MARK: - Wheel / right-click wiring (state lives in the model)
 
-    /// Plain wheel = zoom (maps-app convention); ⌘+wheel = pan (rubber-banded).
-    private func handleWheel(delta: CGPoint, location: CGPoint, commandPressed: Bool) {
-        guard let size = canvasSize else { return }
-        if commandPressed {
-            viewport = viewport.panned(
-                by: CGSize(width: delta.x, height: delta.y),
-                rubberBanding: contentBounds,
-                in: size
-            )
+    private func handleRightClick(_ location: CGPoint) {
+        guard model.hasPayload else { return }
+        if let id = hitTest(location) {
+            contextTarget = model.isGroupNode(id) ? .group(id: id) : .node(id: id)
         } else {
-            let factor = pow(Self.wheelZoomStep, -delta.y / Self.wheelNotchPoints)
-            zoom(by: factor, around: location)
+            contextTarget = .canvas
         }
     }
 
-    /// Anchored zoom + clamp: the content always stays reachable after zoom.
-    private func zoom(by factor: CGFloat, around anchor: CGPoint) {
-        guard let size = canvasSize else { return }
-        viewport = viewport
-            .zoomed(by: factor, around: anchor)
-            .clamped(contentBounds: contentBounds, in: size)
-    }
-
-    /// Absolute zoom (slider/keyboard) around the canvas center + clamp.
-    private func zoom(toScale target: CGFloat) {
-        guard let size = canvasSize else { return }
-        viewport = viewport
-            .zoomed(toScale: target, around: CGPoint(x: size.width / 2, y: size.height / 2))
-            .clamped(contentBounds: contentBounds, in: size)
-    }
-
-    private func zoomStep(_ direction: Int) {
-        zoom(toScale: viewport.scale * pow(Self.keyboardZoomStep, CGFloat(direction)))
-    }
-
-    /// Recenter (⇧⌘R): recentre on the current selection if any (falling back
-    /// from a collapsed-group member to its super-node), else the graph
-    /// centroid — at the CURRENT zoom. The one obvious way back.
-    private func recenter() {
-        guard let size = canvasSize else { return }
-        let bounds = contentBounds
-        guard bounds.width > 0 || bounds.height > 0 else { return }
-        let target = model.recenterTarget(forSelection: selection)
-            ?? CGPoint(x: bounds.midX, y: bounds.midY)
-        viewport = viewport
-            .centered(on: target, in: size)
-            .clamped(contentBounds: bounds, in: size)
-    }
-
-    /// Fit-to-view (⌘0): the scale-reset counterpart to Recenter.
-    private func fit() {
-        guard let size = canvasSize else { return }
-        let bounds = contentBounds
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        viewport = GraphViewport.fitting(contentBounds: bounds, in: size)
-    }
+    // MARK: - Auto-fit (once per picture)
 
     /// Fit the laid-out graph into the canvas once per picture (initial view,
     /// and again after each grouping-mode change via `groupingEpoch`).
+    /// Latches only when a fit actually applied (retries until the canvas
+    /// has a size).
     private func fitToContentIfNeeded() {
-        guard !didAutoFit,
-              let size = canvasSize,
-              !model.displayNodes.isEmpty
-        else { return }
-        let bounds = contentBounds
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        didAutoFit = true
-        viewport = GraphViewport.fitting(contentBounds: bounds, in: size)
+        guard !didAutoFit, !model.displayNodes.isEmpty else { return }
+        if model.fitToView() {
+            didAutoFit = true
+        }
     }
 
-    // MARK: - In-content control bar (owns every graph control — see body)
+    // MARK: - Window toolbar (USER-DIRECTED 2026-12-02 course correction:
+    // the in-content control bar was the wrong call — "the toolbar should
+    // remain part of the main window's toolbar instead of a floating thing
+    // on top of the graph view. That is more idiomatic." The standard window
+    // toolbar is back; the original overlap bug is fixed WITHIN that model,
+    // not by abandoning it.)
+    //
+    // Mechanism: every item is declared HERE — inside the inspected detail
+    // content — so the detail's narrowed region owns their layout and they
+    // can never overlap the inspector panel. There are NO window-level
+    // items outside the narrowing region, and NO `.searchable` (its managed
+    // window-width field was the original overlap bug) — the search field is
+    // a plain TextField in a ToolbarItem driving the same FR-7 model text
+    // (matching/dimming is model-side and tested). Items disable honestly
+    // without a payload (the disconnected surface shows alone); the toolbar
+    // chrome itself stays.
 
-    /// The graph's controls, rendered INSIDE the detail column (above the
-    /// canvas): time window, type filters, group-by, search (FR-7 — the spec
-    /// requires the search behavior, not a window-toolbar placement), and
-    /// Recenter (⇧⌘R). Fit (⌘0) lives colocated with the zoom controls in the
-    /// bottom-trailing overlay (live-user addition). Standard components only.
-    private var controlBar: some View {
-        @Bindable var model = model
-        return HStack(spacing: 10) {
-            Picker("Time window", selection: timeWindowBinding) {
-                ForEach(GraphFilters.DaysWindow.allCases, id: \.self) { window in
-                    Text(window.title).tag(window)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 232)
-            .accessibilityLabel("Time window filter")
-
+    @ToolbarContentBuilder
+    private var graphToolbar: some ToolbarContent {
+        ToolbarItemGroup {
+            timeWindowPicker
             typeFilterMenu
-
             groupByMenu
-
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("Search labels or ids", text: $model.searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 170)
-            }
-            .accessibilityLabel("Search labels or ids")
-
-            Spacer(minLength: 8)
-
-            Button {
-                recenter()
-            } label: {
-                Label("Recenter", systemImage: "scope")
-            }
-            .keyboardShortcut("r", modifiers: [.command, .shift])
-            .accessibilityLabel("Recenter on selection, or the graph center")
-            .help("Recenter (⇧⌘R) — centers the current selection, else the graph, at the current zoom")
+            searchField
+            recenterButton
         }
-        .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Graph controls")
+        // The inspector toggle, far trailing — a SEPARATE item from
+        // Recenter (the pre-restoration overlap: the in-content trailing
+        // toggle stacked over the control bar's Recenter; the toolbar's own
+        // layout engine spaces them). Declared inside the inspected content,
+        // it lays out in the narrowed region too. Drives the SAME
+        // `inspectorPresented` flag as the View menu's Toggle Inspector.
+        ToolbarItem {
+            inspectorToggleButton
+        }
+    }
+
+    private var timeWindowPicker: some View {
+        Picker("Time window", selection: timeWindowBinding) {
+            ForEach(GraphFilters.DaysWindow.allCases, id: \.self) { window in
+                Text(window.title).tag(window)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 232)
+        .accessibilityLabel("Time window filter")
+        .disabled(!model.hasPayload)
+    }
+
+    /// FR-7 search as a standard toolbar text field (the spec requires the
+    /// matching/dimming BEHAVIOR — model-side and tested — not a
+    /// `.searchable` window field).
+    private var searchField: some View {
+        @Bindable var model = model
+        return TextField("Search labels or ids", text: $model.searchText)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 170)
+            .accessibilityLabel("Search labels or ids")
+            .disabled(!model.hasPayload)
+    }
+
+    /// Recenter (⇧⌘R — the shortcut is owned by the View menu, M2.7; the
+    /// toolbar button keeps its visible label + help).
+    private var recenterButton: some View {
+        Button {
+            model.recenter()
+        } label: {
+            Label("Recenter", systemImage: "scope")
+        }
+        .accessibilityLabel("Recenter on selection, or the graph center")
+        .help("Recenter (⇧⌘R) — centers the current selection, else the graph, at the current zoom")
+        .disabled(!model.hasPayload)
+    }
+
+    /// Inspector toggle (moved out of the in-content trailing overlay — the
+    /// overlap the live user reported; the toolbar spaces it from Recenter).
+    private var inspectorToggleButton: some View {
+        Button {
+            model.inspectorPresented.toggle()
+        } label: {
+            Label("Toggle Inspector", systemImage: "sidebar.trailing")
+        }
+        .accessibilityLabel("Toggle inspector")
+        .help("Show or hide the inspector")
     }
 
     /// Type filters with Select All / Deselect All (live-user addition).
@@ -590,6 +607,7 @@ struct GraphView: View {
             Label("Type filters", systemImage: "line.3.horizontal.decrease.circle")
         }
         .accessibilityLabel("Node type filters")
+        .disabled(!model.hasPayload)
     }
 
     /// Group by: None / Project / Session / Kind, plus the reserved Semantic
@@ -613,6 +631,7 @@ struct GraphView: View {
         }
         .accessibilityLabel("Group nodes by project, session, or kind")
         .help("Aggregates nodes into labeled super-nodes; double-click a super-node to explode it")
+        .disabled(!model.hasPayload)
     }
 
     private var timeWindowBinding: Binding<GraphFilters.DaysWindow> {
@@ -642,24 +661,110 @@ struct GraphView: View {
         )
     }
 
+    // MARK: - Context menu (M2.7 — a thin mapping over the affordance model)
+
+    /// Every item routes through an EXISTING model path: selection (the same
+    /// as a click), the FR-21 verbatim-JSON copy mechanism, explode/collapse,
+    /// and the viewport commands the menu bar and canvas controls share.
+    @ViewBuilder
+    private var contextMenuContent: some View {
+        switch contextTarget {
+        case .node(let id):
+            ForEach(GraphContextMenu.actions(target: .node(id: id), payloadLoaded: model.hasPayload)) { action in
+                contextMenuItem(action, id: id)
+            }
+        case .group(let id):
+            ForEach(GraphContextMenu.actions(
+                target: .group(id: id),
+                payloadLoaded: model.hasPayload,
+                isGroupExploded: model.aggregation.isExploded(id)
+            )) { action in
+                contextMenuItem(action, id: id)
+            }
+        case .canvas:
+            let actions = GraphContextMenu.actions(target: .canvas, payloadLoaded: model.hasPayload)
+            ForEach(actions.filter { $0.kind == .fitToView || $0.kind == .recenter }) { action in
+                contextMenuItem(action, id: nil)
+            }
+            Menu("Group By") {
+                Picker("Group By", selection: groupByBinding) {
+                    ForEach([GroupByMode.none, .project, .session, .kind], id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+            .disabled(!canvasActionEnabled(.setGrouping(.none), in: actions))
+            Menu("Filter") {
+                Button("Select All Types") {
+                    Task { await model.setAllTypesVisible(true) }
+                }
+                Button("Deselect All Types") {
+                    Task { await model.setAllTypesVisible(false) }
+                }
+            }
+            .disabled(!canvasActionEnabled(.selectAllTypes, in: actions))
+        }
+    }
+
+    /// The enabled rule comes from the affordance model — the menu builds
+    /// exactly what it says, nothing invented.
+    private func canvasActionEnabled(
+        _ kind: GraphContextAction.Kind,
+        in actions: [GraphContextAction]
+    ) -> Bool {
+        actions.first { $0.kind == kind }?.isEnabled ?? false
+    }
+
+    @ViewBuilder
+    private func contextMenuItem(_ action: GraphContextAction, id: String?) -> some View {
+        Button(action.title) {
+            guard let id else { return }
+            switch action.kind {
+            case .inspect, .inspectRepresentative:
+                select(id) // the SAME selection path a click drives (FR-2)
+            case .copyID, .copyGroupID:
+                PasteboardWriter.copy(id)
+            case .copyJSON:
+                Task { @MainActor in
+                    // The FR-21 mechanism: the verbatim `/doc` payload bytes,
+                    // exactly what the inspector's Copy JSON ships.
+                    if let raw = try? await appModel.service.rawDocument(id: id) {
+                        PasteboardWriter.copy(String(decoding: raw, as: UTF8.self))
+                    }
+                }
+            case .recenterHere:
+                if let position = model.position(of: id) {
+                    model.recenter(on: position)
+                }
+            case .toggleExplode:
+                model.toggleGroup(id)
+            case .fitToView, .recenter, .setGrouping, .selectAllTypes, .deselectAllTypes:
+                break // canvas-only affordances, handled above
+            }
+        }
+        .disabled(!action.isEnabled)
+    }
+
     // MARK: - Zoom overlay (visible zoom controls — mouse users' affordance)
 
     private var zoomPercent: Int {
-        Int((viewport.scale * 100).rounded())
+        Int((model.viewport.scale * 100).rounded())
     }
 
     /// The visible zoom control (USER-DIRECTED: "if it is there it isn't
-    /// obvious"): −/+/slider showing the current zoom level, floating over the
-    /// canvas's bottom-trailing corner. ⌘−/⌘+ ride the buttons; the slider
-    /// maps log-linearly over the zoom range through the same GraphViewport.
+    /// obvious"): −/+/slider showing the current zoom level, floating over
+    /// the canvas's bottom-trailing corner. ⌘−/⌘+ ride the VIEW MENU (M2.7 —
+    /// the shortcuts are owned by .commands; the buttons keep their labels);
+    /// the slider maps log-linearly over the zoom range through the same
+    /// GraphViewport.
     private var zoomOverlay: some View {
         HStack(spacing: 10) {
             Button {
-                zoomStep(-1)
+                model.zoomOut()
             } label: {
                 Image(systemName: "minus.magnifyingglass")
             }
-            .keyboardShortcut("-", modifiers: .command)
             .accessibilityLabel("Zoom out")
             .help("Zoom out (⌘−)")
 
@@ -669,11 +774,10 @@ struct GraphView: View {
                 .accessibilityValue("\(zoomPercent) percent")
 
             Button {
-                zoomStep(1)
+                model.zoomIn()
             } label: {
                 Image(systemName: "plus.magnifyingglass")
             }
-            .keyboardShortcut("+", modifiers: .command)
             .accessibilityLabel("Zoom in")
             .help("Zoom in (⌘+)")
 
@@ -687,11 +791,10 @@ struct GraphView: View {
             // Fit-to-view, colocated with the zoom controls (live-user
             // addition): the one-action "show me everything" reset.
             Button {
-                fit()
+                model.fitToView()
             } label: {
                 Image(systemName: "arrow.up.left.and.down.right.magnifyingglass")
             }
-            .keyboardShortcut("0", modifiers: .command)
             .accessibilityLabel("Fit graph to view")
             .help("Fit to view (⌘0) — zooms to show the whole graph")
         }
@@ -704,9 +807,9 @@ struct GraphView: View {
 
     private var zoomSliderBinding: Binding<Double> {
         Binding(
-            get: { GraphViewport.sliderPosition(forScale: viewport.scale) },
+            get: { GraphViewport.sliderPosition(forScale: model.viewport.scale) },
             set: { position in
-                zoom(toScale: GraphViewport.scale(forSliderPosition: position))
+                model.setZoomScale(GraphViewport.scale(forSliderPosition: position))
             }
         )
     }
@@ -717,8 +820,8 @@ struct GraphView: View {
     /// super-nodes scale with their member count.
     private func drawnRadius(for node: GraphModel.DisplayNode) -> CGFloat {
         node.isSuper
-            ? GraphViewport.superNodeRadius(memberCount: node.memberCount, at: viewport.scale)
-            : GraphViewport.nodeRadius(at: viewport.scale)
+            ? GraphViewport.superNodeRadius(memberCount: node.memberCount, at: model.viewport.scale)
+            : GraphViewport.nodeRadius(at: model.viewport.scale)
     }
 
     /// Topmost node under the location (reverse draw order). `slop` is the
@@ -731,7 +834,7 @@ struct GraphView: View {
         let positions = displayPositions(model.displayNodes)
         for node in model.displayNodes.reversed() {
             guard let position = positions[node.id] else { continue }
-            let center = viewport.toView(position)
+            let center = model.viewport.toView(position)
             let hitRadius = GraphViewport.hitRadius(nodeRadius: drawnRadius(for: node), slop: slop)
             if hypot(location.x - center.x, location.y - center.y) <= hitRadius {
                 return node.id
@@ -762,7 +865,7 @@ struct GraphView: View {
     /// Super-nodes select their representative member (deterministic), so the
     /// inspector keeps working on real documents.
     private func select(_ displayID: String) {
-        selection = model.selectableID(for: displayID)
+        model.selection = model.selectableID(for: displayID)
     }
 
     private var accessibilitySummary: String {

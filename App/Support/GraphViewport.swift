@@ -262,4 +262,14 @@ struct GraphViewport: Equatable, Sendable {
     static func hitRadius(nodeRadius: CGFloat, slop: CGFloat = hitSlop) -> CGFloat {
         nodeRadius + slop
     }
+
+    // MARK: - Zoom step factors (M2.7: moved from the view — the menu bar's
+    // Zoom In/Out and the canvas −/+ buttons are the same step, one constant)
+
+    /// The −/+ buttons', ⌘+/⌘−'s, and the View menu's zoom step.
+    static let zoomStepFactor: CGFloat = 1.25
+    /// Wheel-up (one notch ≈ `wheelNotchPoints` of scroll delta) zooms in by
+    /// this factor — the maps-app feel.
+    static let wheelZoomStep: CGFloat = 1.2
+    static let wheelNotchPoints: CGFloat = 10
 }

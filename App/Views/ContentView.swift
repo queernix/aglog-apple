@@ -34,87 +34,64 @@ enum Destination: String, Hashable, CaseIterable, Identifiable {
 /// trailing `.inspector` (FR-2). Selection state is shared: picking a graph node
 /// presents the inspector; the inspector's drill-down keeps its own stack.
 ///
-/// M2.5a retest fix (live user: "toolbar items overlap the inspector panel",
-/// surviving the first split-view-level re-attachment): window-chrome items —
-/// notably `.searchable`'s window field and trailing toolbar buttons — lay out
-/// at window width regardless of where `.inspector` narrows. The construction
-/// is now conservative to the point of impossibility: **the inspected view
-/// owns everything that could overlap.**
-/// - `.inspector` attaches to the **detail column** (it narrows exactly the
-///   column whose content it overlays).
-/// - There are **no window-level toolbar items at all**: the graph controls
-///   live in `GraphView`'s own in-content control bar (inside the detail), and
-///   the inspector toggle is a trailing overlay on the detail column — both
-///   reflow with the inspector. Hierarchy fix only — no custom backgrounds
-///   behind the toolbar/inspector (§6.1).
+/// M2.5a→M2.7 toolbar history (USER-DIRECTED 2026-12-02 course correction):
+/// the M2.5a retest removed the window toolbar because its items overlapped
+/// the inspector — the wrong call. The standard window toolbar is BACK: the
+/// graph controls (and the inspector toggle, which used to be an in-content
+/// trailing overlay that stacked over Recenter) are toolbar items declared
+/// INSIDE `GraphView` — the inspected detail content — so the narrowed
+/// region owns their layout. There are no window-level toolbar items here,
+/// and no `.searchable` field (its window-width managed field was the
+/// original overlap bug; FR-7's search is a plain toolbar TextField driving
+/// the same model text). No custom backgrounds behind the toolbar/inspector
+/// (§6.1).
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
+    /// The graph scene's model, created by `AglogApp` (M2.7) so the menu bar
+    /// (`.commands`) drives the SAME model paths as the toolbar/canvas —
+    /// pan/zoom, selection, and inspector presentation live in it.
+    @Environment(GraphModel.self) private var graphModel
 
     @State private var destination: Destination? = .graph
-    @State private var selectedNodeID: String?
-    @State private var inspectorPresented = false
 
-    // Feature models live here (not inside their views) so switching sidebar
-    // destinations preserves graph/inspector state (FR-17); they are created once
-    // with a service *provider* so config-driven client rebuilds stay visible.
-    @State private var graphModel: GraphModel?
+    // The inspector model lives here (not inside its view) so switching
+    // sidebar destinations preserves drill-down state (FR-17); it is created
+    // once with a service *provider* so config-driven client rebuilds stay
+    // visible.
     @State private var inspectorModel: InspectorModel?
 
     var body: some View {
-        NavigationSplitView {
+        @Bindable var model = graphModel
+        return NavigationSplitView {
             SidebarView(selection: $destination)
         } detail: {
             detail
-                .inspector(isPresented: $inspectorPresented) {
+                .inspector(isPresented: $model.inspectorPresented) {
                     if let inspectorModel {
-                        InspectorView(model: inspectorModel, rootID: selectedNodeID)
+                        InspectorView(model: inspectorModel, rootID: model.selection)
                     } else {
                         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .overlay(alignment: .topTrailing) { inspectorToggle }
         }
         .task {
             await appModel.run()
         }
         .task {
-            if graphModel == nil {
-                graphModel = GraphModel(service: { appModel.service })
-            }
             if inspectorModel == nil {
                 inspectorModel = InspectorModel(service: { appModel.service })
             }
         }
-        .onChange(of: selectedNodeID) { _, id in
-            inspectorPresented = id != nil
+        .onChange(of: graphModel.selection) { _, id in
+            graphModel.inspectorPresented = id != nil
         }
-    }
-
-    /// The inspector toggle — an in-content trailing overlay on the DETAIL
-    /// column (not a window toolbar item): it reflows with the inspector and
-    /// can never overlap it.
-    private var inspectorToggle: some View {
-        Button {
-            inspectorPresented.toggle()
-        } label: {
-            Label("Toggle Inspector", systemImage: "sidebar.trailing")
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.regular)
-        .padding(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 12))
-        .accessibilityLabel("Toggle inspector")
-        .help("Show or hide the inspector")
     }
 
     @ViewBuilder
     private var detail: some View {
         switch destination {
         case .graph:
-            if let graphModel {
-                GraphView(model: graphModel, selection: $selectedNodeID)
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            GraphView(model: graphModel)
         case .timeline:
             upcomingDestination(.timeline, milestone: "M3")
         case .knowledge:
@@ -142,4 +119,5 @@ struct ContentView: View {
     let model = AppModel(config: AppConfig())
     return ContentView()
         .environment(model)
+        .environment(GraphModel(service: { model.service }))
 }

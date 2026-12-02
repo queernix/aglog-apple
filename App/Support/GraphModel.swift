@@ -99,6 +99,26 @@ final class GraphModel {
     /// FR-5: session-scoped node repositions from pointer drags.
     private(set) var dragPositions: [String: CGPoint] = [:]
 
+    // MARK: - Scene state hoisted from the view (M2.7)
+    //
+    // The menu bar (`.commands`) must drive the SAME paths as the on-canvas
+    // controls — one source of truth — so the state it needs to reach lives
+    // here, not in view-local `@State`. The view keeps only gesture wiring
+    // (PanSession, hover, drag classification); every mutation still goes
+    // through the `GraphViewport` value below.
+
+    /// THE pan/zoom state — one `GraphViewport` for every input modality:
+    /// slider, −/+ buttons, keyboard, wheel, pinch, drag-pan, and now the
+    /// View menu (Zoom In/Out, Fit to View, Recenter).
+    var viewport = GraphViewport()
+    /// Canvas size in screen points (the view's geometry wiring sets it).
+    var canvasSize: CGSize?
+    /// THE selection (drives the FR-2 inspector; Recenter falls back to it).
+    var selection: String?
+    /// Inspector presentation (the View menu's Toggle Inspector drives the
+    /// same flag as the in-content toggle button).
+    var inspectorPresented = false
+
     // MARK: - Group-by aggregation (M2.5a)
 
     /// Toolbar "Group by" state (mode + exploded super-nodes).
@@ -314,6 +334,158 @@ final class GraphModel {
             return position(of: group)
         }
         return nil
+    }
+
+    // MARK: - Viewport commands (M2.7: the ONE path the canvas controls,
+    // keyboard shortcuts, and the View menu all drive)
+
+    /// True when there is data to operate on — the menu bar's honest-disabled
+    /// rule (zoom/fit/recenter/filter/group items stay VISIBLE but disabled).
+    var hasPayload: Bool { payload != nil }
+
+    /// Zoom In (⌘+): one step around the canvas center.
+    func zoomIn() {
+        setZoomScale(viewport.scale * GraphViewport.zoomStepFactor)
+    }
+
+    /// Zoom Out (⌘−): one step around the canvas center.
+    func zoomOut() {
+        setZoomScale(viewport.scale / GraphViewport.zoomStepFactor)
+    }
+
+    /// Absolute zoom (slider/−+/keyboard/menu) around the canvas center + clamp.
+    func setZoomScale(_ target: CGFloat) {
+        guard let size = canvasSize else { return }
+        viewport = viewport
+            .zoomed(toScale: target, around: CGPoint(x: size.width / 2, y: size.height / 2))
+            .clamped(contentBounds: contentBounds, in: size)
+    }
+
+    /// Pointer-anchored zoom (wheel, pinch) + clamp: the content always stays
+    /// reachable after zoom.
+    func zoom(by factor: CGFloat, around anchor: CGPoint) {
+        guard let size = canvasSize else { return }
+        viewport = viewport
+            .zoomed(by: factor, around: anchor)
+            .clamped(contentBounds: contentBounds, in: size)
+    }
+
+    /// ⌘+wheel pan: 1:1 with rubber-band clamping. (Drag-pan goes through the
+    /// view's `PanSession` seam, which produces the updated viewport directly.)
+    func pan(by delta: CGSize) {
+        viewport = viewport.panned(by: delta, rubberBanding: contentBounds, in: canvasSize ?? .zero)
+    }
+
+    /// Plain wheel = ZOOM (maps-app convention); ⌘+wheel = pan.
+    func handleWheel(delta: CGPoint, location: CGPoint, commandPressed: Bool) {
+        if commandPressed {
+            pan(by: CGSize(width: delta.x, height: delta.y))
+        } else {
+            let factor = pow(
+                GraphViewport.wheelZoomStep,
+                -delta.y / GraphViewport.wheelNotchPoints
+            )
+            zoom(by: factor, around: location)
+        }
+    }
+
+    /// Fit to View (⌘0): the scale-reset counterpart to Recenter. Returns
+    /// whether a fit was applied — the view's once-per-picture auto-fit
+    /// latches on it (retries until the canvas has a size).
+    @discardableResult
+    func fitToView() -> Bool {
+        guard let size = canvasSize else { return false }
+        let bounds = contentBounds
+        guard bounds.width > 0, bounds.height > 0 else { return false }
+        viewport = GraphViewport.fitting(contentBounds: bounds, in: size)
+        return true
+    }
+
+    /// Recenter (⇧⌘R): on `target` when given (the context menu's Recenter
+    /// Here), else the current selection (falling back from a collapsed-group
+    /// member to its super-node), else the graph centroid — at the CURRENT
+    /// zoom. Returns whether the move was applied.
+    @discardableResult
+    func recenter(on target: CGPoint? = nil) -> Bool {
+        guard let size = canvasSize else { return false }
+        let bounds = contentBounds
+        guard bounds.width > 0 || bounds.height > 0 else { return false }
+        let point = target
+            ?? recenterTarget(forSelection: selection)
+            ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        viewport = viewport
+            .centered(on: point, in: size)
+            .clamped(contentBounds: bounds, in: size)
+        return true
+    }
+
+    /// Refresh Graph (⌘R): the same fetch path the banners' Retry drives.
+    func refresh() async {
+        await fetch()
+    }
+
+    /// The content bounds in graph space (what fit/recenter/clamp measure) —
+    /// M2.7: moved from the view so the model's zoom/fit/recenter paths and
+    /// the view's pan clamping measure the SAME bounds.
+    var contentBounds: CGRect {
+        var minX = CGFloat.greatestFiniteMagnitude, minY = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
+        for node in displayNodes {
+            guard let position = position(of: node.id) else { continue }
+            minX = min(minX, position.x); maxX = max(maxX, position.x)
+            minY = min(minY, position.y); maxY = max(maxY, position.y)
+        }
+        guard minX <= maxX, minY <= maxY else { return .zero }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    // MARK: - Exploded-group visual binding (M2.7)
+
+    /// What the canvas draws for each EXPLODED group — the hull + spokes that
+    /// make the grouping visible beyond member proximity (USER-DIRECTED
+    /// 2026-12-02). One region per exploded group with an anchor position;
+    /// members without positions don't render and don't join the boundary.
+    struct ExplodedGroupRegion: Equatable, Sendable {
+        let groupID: String
+        /// The super-node's current position (spokes start here).
+        let superNodePosition: CGPoint
+        /// Positioned members in the group's deterministic member order —
+        /// spokes draw super-node → member in this order.
+        let memberIDs: [String]
+        let memberPositions: [CGPoint]
+        /// The convex hull of the member positions (graph space).
+        let hull: GroupBoundary
+        /// The color the region renders in (the group's dominant member type).
+        let colorType: NodeType
+    }
+
+    /// All exploded groups' regions, deterministic. Cheap with EVERY group
+    /// exploded: hulls are O(m log m) per group — 22 groups is trivial.
+    var explodedGroupRegions: [ExplodedGroupRegion] {
+        guard isGrouped, payload != nil else { return [] }
+        var regions: [ExplodedGroupRegion] = []
+        let agg = currentAggregation()
+        for group in agg.groups where aggregation.isExploded(group.id) {
+            guard let anchor = dragPositions[group.id] ?? layoutPositions[group.id] else { continue }
+            var ids: [String] = []
+            var points: [CGPoint] = []
+            for member in group.memberIDs {
+                if let position = position(of: member) {
+                    ids.append(member)
+                    points.append(position)
+                }
+            }
+            guard let hull = GroupBoundary(points: points) else { continue }
+            regions.append(ExplodedGroupRegion(
+                groupID: group.id,
+                superNodePosition: anchor,
+                memberIDs: ids,
+                memberPositions: points,
+                hull: hull,
+                colorType: group.dominantType
+            ))
+        }
+        return regions
     }
 
     private var isGrouped: Bool {
