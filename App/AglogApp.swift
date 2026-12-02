@@ -72,7 +72,7 @@ struct AglogApp: App {
         // two presentations of one truth. Opening the panel hides the docked
         // column (HIG panel: "typically appears only when people need it" —
         // keeping both would duplicate the same study surface); closing the
-        // panel does not auto re-dock — Toggle Inspector (⌥⌘I) is the
+        // panel does not auto re-dock — Toggle Inspector (⌘I) is the
         // one-action way back.
         WindowGroup("Inspector", id: "inspector-panel") {
             InspectorPanelView()
@@ -175,7 +175,7 @@ private struct AglogCommands: Commands {
             Button("Toggle Inspector") {
                 model.inspectorPresented.toggle()
             }
-            .keyboardShortcut("i", modifiers: [.command, .option])
+            .keyboardShortcut("i", modifiers: [.command])
             // Tier 3 (M2.6): the pop-out panel — the View-menu path the
             // node context menu's "Inspect in Panel" shares.
             Button("Show Inspector as Panel") {

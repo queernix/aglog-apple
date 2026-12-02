@@ -154,7 +154,7 @@ final class GraphModel {
     /// True while the pop-out inspector panel (Tier 3) is on screen. Opening
     /// the panel hides the docked column — the two surfaces are ALTERNATIVES
     /// (two presentations of one truth); closing the panel does NOT auto
-    /// re-dock — Toggle Inspector (⌥⌘I) is the one-action way back.
+    /// re-dock — Toggle Inspector (⌘I) is the one-action way back.
     private(set) var inspectorPanelVisible = false
 
     /// Presents the Tier-1 popover for a display id (node or super-node).

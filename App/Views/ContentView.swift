@@ -283,7 +283,7 @@ struct ContentView: View {
         // within transitions and SwiftUI synchronizes content-window
         // animations). So ONE value-scoped implicit animation at the
         // presentation host: `.animation(_:value:)` creates the same
-        // transaction for EVERY mutation path — toolbar button, ⌥⌘I menu
+        // transaction for EVERY mutation path — toolbar button, ⌘I menu
         // command, escalation, panel handoff, and the binding's own set
         // (divider collapse / state restoration), which withAnimation at
         // call sites would miss. `.smooth` is the documented system spring

@@ -325,7 +325,7 @@ struct GraphModelM26Tests {
         #expect(model.inspectorPresented == false, "the panel is the active study surface")
 
         // Closing the panel does NOT auto re-dock — one-action way back is
-        // Toggle Inspector (⌥⌘I) / any escalation, both explicit.
+        // Toggle Inspector (⌘I) / any escalation, both explicit.
         model.setInspectorPanelVisible(false)
         #expect(model.inspectorPresented == false)
         model.inspect("Activity/a3")
