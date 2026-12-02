@@ -39,8 +39,13 @@ import CoreGraphics
 ///                         fills the visible rect at the current zoom
 ///                         (user-directed 2026-12-02); no `viewport src=fit`
 ///                         line ever rides a grouping epoch
-/// - `toolbar_frame`     — a toolbar item's global frame (on geometry change)
-/// - `inspector_frame`   — the inspector panel's global frame
+/// - `frame`            — a tagged region's global frame, deduplicated per
+///                        id (only CHANGES land): `toolbar.*` items,
+///                        `graph.canvas`, `content.detail`, and
+///                        `inspector.panel` — the full before/after set the
+///                        inspector-toggle acceptance grep reads (canvas
+///                        shrinks ~270, toolbar items shift left, panel x
+///                        constant)
 /// - `inspector_toggle`  — the toggle moment, with window/content geometry
 ///
 /// The debug-only variant writes; the release variant compiles to no-ops so

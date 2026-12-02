@@ -57,6 +57,11 @@ struct GraphView: View {
             banners
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // M2.9 evidence: the canvas region's global frame — the region that
+        // must SHRINK by ~270 when the inspector column inserts (the
+        // acceptance signature). The convicted overlay build showed the
+        // panel sliding while this frame never changed.
+        .modifier(TraceFrame(id: "graph.canvas"))
         .overlay(alignment: .bottomTrailing) {
             if showsGraphSurface {
                 zoomOverlay
@@ -662,6 +667,22 @@ struct GraphView: View {
     // LEFT. Every item carries an accessibility identifier (the XCUI
     // geometry gates query them) and reports its global frame to the
     // evidence trace.
+    //
+    // M2.9 CAPSULE ISOLATION (CONVICTED BY THE USER'S FOURTH REPORT: "the
+    // buttons are still inside the search box, but on the left side of it
+    // now"): on macOS 26 the Liquid Glass toolbar merges ADJACENT items on
+    // the same edge into ONE glass capsule — separate `ToolbarItem`s (even
+    // separate `ToolbarItemGroup`s) do NOT get separate capsules, so
+    // Recenter + Toggle Inspector were rendering inside the search field's
+    // shared capsule background. The split is `ToolbarSpacer(.fixed)`: it
+    // ends the capsule before the search item, so the field stands alone
+    // (its own 170pt capsule) with the buttons fully outside it. The search
+    // field stays its own `ToolbarItem` (never a group-mate of the
+    // buttons), trailing-most per the standing user directive, and its
+    // width stays FIXED (`.frame(width:)` — ideal+min+max, not merely a
+    // maxWidth) so it can never grow into anyone. View actions (Recenter,
+    // Toggle Inspector) get their own `ToolbarItemGroup`, separate from the
+    // filter/aggregation group, so each capsule is one semantic set.
 
     @ToolbarContentBuilder
     private var graphToolbar: some ToolbarContent {
@@ -669,12 +690,18 @@ struct GraphView: View {
             timeWindowPicker
             typeFilterMenu
             groupByMenu
+        }
+        // View actions, their own item group (distinct from the filters).
+        ToolbarItemGroup {
             recenterButton
             inspectorToggleButton
         }
-        // The search field, FAR TRAILING (user directive) and bounded —
-        // a separate item so it lays out after everything else, never
-        // between its neighbors.
+        // The Liquid Glass capsule split (macOS 26): ends the shared glass
+        // background here so the search field's capsule contains ONLY the
+        // field — the convicted "buttons inside the search box" geometry.
+        ToolbarSpacer(.fixed)
+        // The search field, FAR TRAILING (user directive), alone in its
+        // capsule, fixed 170pt wide.
         ToolbarItem {
             searchField
         }
@@ -689,6 +716,20 @@ struct GraphView: View {
         func body(content: Content) -> some View {
             content
                 .accessibilityIdentifier(id)
+                .modifier(TraceFrame(id: id))
+        }
+    }
+
+    /// Frame-only trace tag (no accessibility identifier): reports the tagged
+    /// region's global frame to the evidence trace on every change. The
+    /// canvas carries this (M2.9) so the inspector-toggle before/after in the
+    /// trace shows the CONTENT narrowing — the acceptance signature the
+    /// user's one-line grep verifies (canvas shrinks ~270, toolbar items
+    /// shift left, panel x constant).
+    private struct TraceFrame: ViewModifier {
+        let id: String
+        func body(content: Content) -> some View {
+            content
                 .background(
                     GeometryReader { geo in
                         Color.clear
@@ -716,9 +757,11 @@ struct GraphView: View {
 
     /// FR-7 search as a standard toolbar text field (the spec requires the
     /// matching/dimming BEHAVIOR — model-side and tested — not a
-    /// `.searchable` window field). The 170pt frame is a HARD BOUND (M2.8):
-    /// a bare TextField is width-greedy and was implicated in the
-    /// neighbors-inside-the-search-box report.
+    /// `.searchable` window field). The 170pt frame is FIXED (M2.9:
+    /// `.frame(width:)` pins ideal+min+max — not merely a maxWidth) and the
+    /// `ToolbarSpacer(.fixed)` upstream ends the shared Liquid Glass capsule
+    /// so the field's glass background contains ONLY the field — both were
+    /// implicated in the neighbors-inside-the-search-box report.
     private var searchField: some View {
         @Bindable var model = model
         return TextField("Search labels or ids", text: $model.searchText)

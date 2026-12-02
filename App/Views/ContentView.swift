@@ -39,12 +39,31 @@ enum Destination: String, Hashable, CaseIterable, Identifiable {
 /// the inspector — the wrong call. The standard window toolbar is BACK: the
 /// graph controls (and the inspector toggle, which used to be an in-content
 /// trailing overlay that stacked over Recenter) are toolbar items declared
-/// INSIDE `GraphView` — the inspected detail content — so the narrowed
-/// region owns their layout. There are no window-level toolbar items here,
-/// and no `.searchable` field (its window-width managed field was the
-/// original overlap bug; FR-7's search is a plain toolbar TextField driving
-/// the same model text). No custom backgrounds behind the toolbar/inspector
-/// (§6.1).
+/// INSIDE `GraphView` — the inspected detail content. There are no
+/// window-level toolbar items outside the narrowed region, and no
+/// `.searchable` field (its window-width managed field was the original
+/// overlap bug; FR-7's search is a plain toolbar TextField driving the same
+/// model text). No custom backgrounds behind the toolbar/inspector (§6.1).
+///
+/// M2.9 INSPECTOR ATTACHMENT (CONVICTED BY THE USER'S TRACE, 2026-12-02):
+/// the M2.8 build attached `.inspector` inside the split view's DETAIL
+/// builder — the WWDC23-10161 "detail column" construction — and the live
+/// trace proved that on this macOS it presents as an OVERLAY: the panel
+/// slides left 261pt at constant width (x 1803→1542→1812, w=270 throughout)
+/// while NO content.detail / toolbar.* / canvas frame event fires — the
+/// canvas and toolbar never reflow, the panel just slides over them
+/// ("Inspector still overlaps rather than pushing"). The fix is the OTHER
+/// WWDC23-10161 sanctioned construction for split views: the inspector
+/// "placed entirely outside the navigation structure" — attached at the
+/// ROOT of the NavigationSplitView — where it is a full-height trailing
+/// COLUMN the split view lays out around: sidebar + detail narrow by the
+/// column's width, and the toolbar sections declared inside the narrowed
+/// columns reflow with them. The column width is pinned to 270 (the exact
+/// width the user's trace already shows) so the acceptance grep is
+/// deterministic. If THIS construction still overlays on the user's
+/// machine, the remaining fallback is a manual two-column detail layout
+/// (an animated-width trailing region that participates in layout) —
+/// next round, not this one.
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
     /// The graph scene's model, created by `AglogApp` (M2.7) so the menu bar
@@ -68,31 +87,42 @@ struct ContentView: View {
             SidebarView(selection: $destination)
         } detail: {
             detail
-                .inspector(isPresented: $model.inspectorPresented) {
-                    InspectorView(model: inspectorModel, rootID: model.selection)
-                        // M2.8 evidence: the inspector panel's global frame (the
-                        // geometry the toolbar no-overlap gates and the trace
-                        // compare the toolbar items against), + the XCUI identifier
-                        // the UI tests query.
-                        .accessibilityIdentifier("inspector.panel")
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear
-                                    .onAppear { AglogTrace.frame("inspector.panel", geo.frame(in: .global)) }
-                                    .onChange(of: geo.frame(in: .global)) { _, rect in
-                                        AglogTrace.frame("inspector.panel", rect)
-                                    }
-                            }
-                        )
-                }
                 .background(
-                    // M2.8 evidence: the detail region's frame — the narrowed
-                    // area the in-content toolbar items lay out within.
+                    // M2.9 evidence: the detail region's frame — the narrowed
+                    // area the toolbar items declared inside it lay out within.
+                    // A real column insertion SHRINKS this rect by ~270; the
+                    // convicted overlay build left it silent through toggles.
                     GeometryReader { geo in
                         Color.clear
                             .onAppear { AglogTrace.frame("content.detail", geo.frame(in: .global)) }
                             .onChange(of: geo.frame(in: .global)) { _, rect in
                                 AglogTrace.frame("content.detail", rect)
+                            }
+                    }
+                )
+        }
+        // M2.9 (see the header): the inspector attaches at the ROOT of the
+        // split view — WWDC23-10161's "entirely outside the navigation
+        // structure" construction. Here it is a full-height trailing COLUMN:
+        // the split view (sidebar + detail, including the detail's toolbar
+        // sections) narrows around it instead of the panel sliding over an
+        // unreflowed detail. The width is pinned to 270 — the exact width of
+        // the convicted build — so the user's verification grep reads a
+        // deterministic ~270 delta on the canvas/toolbar frames.
+        .inspector(isPresented: $model.inspectorPresented) {
+            InspectorView(model: inspectorModel, rootID: model.selection)
+                .inspectorColumnWidth(270)
+                // M2.8 evidence: the inspector panel's global frame (the
+                // geometry the toolbar no-overlap gates and the trace
+                // compare the toolbar items against), + the XCUI identifier
+                // the UI tests query.
+                .accessibilityIdentifier("inspector.panel")
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { AglogTrace.frame("inspector.panel", geo.frame(in: .global)) }
+                            .onChange(of: geo.frame(in: .global)) { _, rect in
+                                AglogTrace.frame("inspector.panel", rect)
                             }
                     }
                 )
