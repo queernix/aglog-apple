@@ -618,6 +618,12 @@ final class GraphModel {
     /// and the trace's `grouping_epoch` line records the unchanged viewport
     /// as the honest no-fit proof.
     ///
+    /// M2.12+aspect (2026-12-03, the fill-view bug): the ARRANGEMENT now
+    /// carries the visible rect's aspect (`runLayout` passes canvas w/h —
+    /// see ASPECT-NATIVE OUTPUT), so the cover-scale here maps the cloud
+    /// on with (nearly) no crop — the mass lands inside the view instead of
+    /// spilling past the overflowing axis.
+    ///
     /// M2.11: `source` tags the trace line (`src=`) — the automatic
     /// grouping paths emit `src=grouping`; the explicit ⇧⌘F Refit command
     /// emits `src=control-refit` (the sibling-path detector stays honest).
@@ -656,6 +662,7 @@ final class GraphModel {
         }
         fields.append(contentsOf: [
             "src=\(source)",
+            "aspect=\(AglogTrace.num(size.width / size.height))",
             "fill_scale=\(AglogTrace.num(fillScale))",
             "bounds=\(AglogTrace.rect(bounds))",
             "viewport=\(AglogTrace.vp(viewport))",
@@ -1032,6 +1039,19 @@ final class GraphModel {
         let linksForArrangement = aggregatedLinks
         let method = distributionMethod
         let crossingRadius = GraphViewport.baseNodeRadius
+        // ASPECT-NATIVE ARRANGEMENT (the fill-view bug, user report
+        // 2026-12-03): the visible rect's aspect (canvas w/h — the same at
+        // every zoom) rides into the arrangement so the mapped cloud's bbox
+        // matches the view and the uniform cover-fill lands it INSIDE the
+        // visible rect instead of cropping the overflowing axis (the
+        // semantic giant-cluster + singletons universe read as "a few nodes
+        // closely grouped in the middle and the rest outside the
+        // viewport"). No canvas (tests/previews): aspect 1 — the square
+        // band math, byte-identical to the pure gates.
+        let aspect: Double = {
+            guard let size = canvasSize, size.width > 0, size.height > 0 else { return 1 }
+            return Double(size.width / size.height)
+        }()
         // STRUCTURED child task (async let), deliberately NOT
         // `Task.detached(...).value`: an unstructured detached task gets NO
         // priority escalation, so the UI's await (user-interactive during
@@ -1047,7 +1067,8 @@ final class GraphModel {
             classes: classes,
             links: linksForArrangement,
             method: method,
-            crossingRadius: crossingRadius
+            crossingRadius: crossingRadius,
+            aspect: aspect
         )
         let result = await computed
         guard generation == fetchGeneration else { return } // superseded by a newer filter change
@@ -1071,7 +1092,8 @@ final class GraphModel {
         classes: [String: Int]?,
         links: [(source: String, target: String)],
         method: DistributionMethod,
-        crossingRadius: CGFloat
+        crossingRadius: CGFloat,
+        aspect: Double = 1
     ) -> (positions: [String: CGPoint], converged: Bool, iterationsRun: Int, appliedMethod: DistributionMethod?) {
         let computed = layout.compute()
         guard let classes else {
@@ -1088,7 +1110,8 @@ final class GraphModel {
                 positions: computed.positions,
                 classes: classes,
                 links: links,
-                seed: 0
+                seed: 0,
+                aspect: aspect
             )
             return (arranged, computed.converged, computed.iterationsRun, .strictBands)
         case .auto:
@@ -1097,7 +1120,8 @@ final class GraphModel {
                 classes: classes,
                 links: links,
                 nodeRadius: crossingRadius,
-                seed: 0
+                seed: 0,
+                aspect: aspect
             )
             return (arranged, computed.converged, computed.iterationsRun, resolvedMethod)
         }

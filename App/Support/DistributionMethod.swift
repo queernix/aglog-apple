@@ -62,14 +62,21 @@ extension GroupedArrangement {
     ///
     /// Returns the resolved method AND its positions (the strict candidate
     /// is computed exactly once and reused — no second arrangement pass).
+    ///
+    /// `aspect` (the visible rect's width/height) rides through to the strict
+    /// candidate's arrangement — see `arrange(aspect:)` (ASPECT-NATIVE
+    /// OUTPUT). The FORCE candidate stays the raw force output (the
+    /// documented pre-particle-cloud behavior: its square bbox cover-scales,
+    /// cropping the overflowing axis — the user selects it knowingly).
     static func autoArrangement(
         positions: [String: CGPoint],
         classes: [String: Int],
         links: [(source: String, target: String)],
         nodeRadius: Double,
-        seed: UInt64 = 0
+        seed: UInt64 = 0,
+        aspect: Double = 1
     ) -> (method: DistributionMethod, positions: [String: CGPoint]) {
-        let strict = arrange(positions: positions, classes: classes, links: links, seed: seed)
+        let strict = arrange(positions: positions, classes: classes, links: links, seed: seed, aspect: aspect)
         guard !links.isEmpty else { return (.strictBands, strict) }
         let strictPressure = ReadabilityMetrics.edgeNodeCrossings(
             positions: strict,

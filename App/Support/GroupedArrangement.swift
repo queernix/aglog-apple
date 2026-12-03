@@ -41,6 +41,27 @@ import Foundation
 ///    holds while band ordering is preserved BY CONSTRUCTION (inter-band
 ///    gaps exceed the relaxation's clamp slack).
 ///
+/// ASPECT-NATIVE OUTPUT (the fill-view bug, user report 2026-12-03: "fitting
+/// the graph to the current view isn't working right. in semantic clustering,
+/// for instance, there are a few nodes closely grouped in the middle and the
+/// rest are outside the viewport"): the band math runs in the NORMALIZED
+/// square disc, then the output is mapped ANISOTROPICALLY to the VISIBLE
+/// RECT's aspect (`aspect` = canvas width/height — the same ratio at every
+/// zoom). The fill transform (`GraphModel.fillVisibleViewport`) scales
+/// UNIFORMLY to COVER the visible rect, so a SQUARE arrangement on a
+/// non-square view always crops the overflowing axis — on the live semantic
+/// universe (one giant cluster folded to a single super-node + 105 singleton
+/// individuals) the count-sized class-0 disc pinched the graph's mass to the
+/// middle while the singleton band sprawled into the cropped caps: "a few
+/// nodes closely grouped in the middle and the rest are outside the
+/// viewport". With the aspect carried by the arrangement itself, the mapped
+/// cloud's bounding box matches the visible rect — the cover scale maps it
+/// on with (nearly) no crop and the WHOLE cloud lands inside the view. Both
+/// stretch factors are ≥ 1 (the larger axis stretches, the other stays), so
+/// no pairwise separation ever shrinks — the 24pt readability gate holds by
+/// construction. `aspect` defaults to 1: the pure gates' square-canvas
+/// measurements are byte-identical to before.
+///
 /// Determinism is NON-NEGOTIABLE (the ForceLayout discipline): a seeded
 /// SplitMix64 PRNG (never `Foundation.random`), canonical iteration order
 /// (id-sorted arrays only — never unordered Dictionary iteration), fixed
@@ -73,6 +94,11 @@ enum GroupedArrangement: Sendable {
         /// Area per node used to size a band's annulus (square packing —
         /// hexagonal needs less, so this leaves margin).
         static let bandAreaPerNodeScale: Double = 1.15
+        /// The visible-rect aspect clamp (see ASPECT-NATIVE OUTPUT): a
+        /// degenerate sliver would flatten the cloud — macOS window sizes
+        /// stay far inside this range, the clamp only guards the math.
+        static let aspectLowerBound: Double = 0.25
+        static let aspectUpperBound: Double = 4
 
         static func separationTarget(nodeCount: Int) -> Double {
             let available = outputSide - 2 * outputMargin
@@ -204,12 +230,17 @@ enum GroupedArrangement: Sendable {
     /// order against (e.g. kind mode: every node folded, only super-nodes
     /// remain) the force result already IS the arrangement.
     ///
+    /// `aspect` (canvas width/height, default 1) anisotropically maps the
+    /// normalized band disc onto the VISIBLE RECT's aspect — see the type
+    /// header (ASPECT-NATIVE OUTPUT). The pure square-canvas gates call
+    /// without it and measure byte-identical results to the pre-aspect pass.
+    ///
     /// THE STRUCTURE (the user's words: "nodes with direct edges can be
     /// contracted inwards… Nodes without direct edges… should be outside"):
     /// three strictly-ordered radial bands around the canvas center —
     /// class 0 (the category: super-nodes + mode anchors) innermost, class 1
-    /// (direct-edge satellites) in the middle, class 2 (no direct edge to the
-    /// category) outermost — so satellite→category edges run RADIALLY
+    /// (direct-edge satellites) in the middle, class 2 (no direct edge to
+    /// the category) outermost — so satellite→category edges run RADIALLY
     /// instead of crossing the packed interior. Ordering is HARD by
     /// construction: every node is clamped to its band's annulus, and the
     /// inter-band gap exceeds the clamp slack, so max(class c radius) <
@@ -234,18 +265,36 @@ enum GroupedArrangement: Sendable {
         positions: [String: CGPoint],
         classes: [String: Int],
         links: [(source: String, target: String)] = [],
-        seed: UInt64 = 0
+        seed: UInt64 = 0,
+        aspect: Double = 1
     ) -> [String: CGPoint] {
+        let center = CGPoint(x: Constant.outputSide / 2, y: Constant.outputSide / 2)
+        // Aspect mapping (see ASPECT-NATIVE OUTPUT): stretch the LARGER axis
+        // only — both factors ≥ 1, so no pairwise separation shrinks. The
+        // clamp keeps degenerate slivers (a 10:1 canvas cannot occur, but a
+        // guard costs nothing) from flattening the cloud.
+        let clampedAspect = min(max(aspect, Constant.aspectLowerBound), Constant.aspectUpperBound)
+        let stretchX = clampedAspect >= 1 ? clampedAspect : 1
+        let stretchY = clampedAspect >= 1 ? 1 : 1 / clampedAspect
+        func aspectMapped(_ input: [String: CGPoint]) -> [String: CGPoint] {
+            guard stretchX != 1 || stretchY != 1 else { return input }
+            var mapped = input
+            for (id, point) in input {
+                mapped[id] = CGPoint(
+                    x: center.x + (point.x - center.x) * stretchX,
+                    y: center.y + (point.y - center.y) * stretchY
+                )
+            }
+            return mapped
+        }
         // Canonical order: id-sorted, positioned AND classified only.
         let ids = positions.keys.filter { classes[$0] != nil }.sorted()
         guard ids.count > 1,
               Set(ids.map { classes[$0]! }).count >= 2 else {
-            return positions
+            return aspectMapped(positions)
         }
         let category = ids.filter { classes[$0] == 0 }
-        guard !category.isEmpty else { return positions } // grouped: super-nodes exist
-
-        let center = CGPoint(x: Constant.outputSide / 2, y: Constant.outputSide / 2)
+        guard !category.isEmpty else { return aspectMapped(positions) } // grouped: super-nodes exist
 
         // 1. Topology: each class-2 node's class-1 parent — MINIMUM-ID among
         //    candidates (canonical: the server's link order must not
@@ -407,10 +456,18 @@ enum GroupedArrangement: Sendable {
             y: &y
         )
 
-        var arranged: [String: CGPoint] = positions
+        // Start from the aspect-mapped input so UN-classified ids (kept
+        // as-is) live in the same coordinate space as the arranged ones.
+        var arranged = aspectMapped(positions)
         arranged.reserveCapacity(positions.count + ids.count)
         for id in ids {
-            arranged[id] = CGPoint(x: x[id]!, y: y[id]!)
+            // The aspect mapping (ASPECT-NATIVE OUTPUT): the normalized band
+            // disc maps onto the visible rect's aspect — the cover-fill then
+            // lands the whole cloud inside the view with (nearly) no crop.
+            arranged[id] = CGPoint(
+                x: center.x + (x[id]! - center.x) * stretchX,
+                y: center.y + (y[id]! - center.y) * stretchY
+            )
         }
         return arranged
     }
