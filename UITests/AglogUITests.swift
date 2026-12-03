@@ -1194,12 +1194,21 @@ final class AglogUITests: XCTestCase {
         throw MissingTracedFrame(id: id)
     }
 
-    /// The pan component of a `before=(scale=…,pan=(w=…,h=…))` trace value.
+    /// The pan component of a `before=(scale=…,pan=(w=…,h=…))` trace value;
+    /// parses both the labeled `pan=(w=…,h=…))` and flat `pan=(…,…))` forms.
     private func panValue(field key: String, in line: String) -> CGSize? {
         guard let outer = field(key, in: line) else { return nil }
-        guard let panRange = outer.range(of: "pan=(w=") else { return nil }
-        let rest = outer[panRange.upperBound...]
-        let numbers = rest.split(whereSeparator: { ",)h".contains($0) }).compactMap { Double($0) }
+        guard let panRange = outer.range(of: "pan=(") else { return nil }
+        // Bug fix: the old separator set ",)h" ATE THE 'h' OF THE LABEL in
+        // `367.3,h=77.4))`, leaving tokens "367.3" and "=77.4" of which only
+        // one parses as Double — the >= 2 guard then failed even though the
+        // trace had parseable before/after viewports. Split per comma-token
+        // and strip label prefixes (w=, h=) and stray closers instead, so
+        // `w=367.3,h=77.4))` and the flat `367.3,77.4))` parse identically.
+        let numbers = outer[panRange.upperBound...]
+            .split(separator: ",")
+            .map { $0.filter { !"wh=()".contains($0) } }
+            .compactMap { Double($0) }
         guard numbers.count >= 2 else { return nil }
         return CGSize(width: numbers[0], height: numbers[1])
     }
