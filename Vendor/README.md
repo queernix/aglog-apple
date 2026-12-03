@@ -19,7 +19,10 @@ core repository checkout.
 
 **Bump procedure:** when the core repo's spec §8 changelog grows, re-copy
 `spec/desktop-app.md` + `spec/fixtures/v1/` from the new pin, update the table above,
-and update the checksums below (`shasum -a 256`).
+update the checksums below (`shasum -a 256`), and **re-run the full client test suite** —
+fixture-semantic changes (e.g. migration-003's cluster.json: 10 -> 8 clusters) invalidate
+decoding/aggregation assertions, and only the suite run catches them (a bump once shipped
+18 stale assertions green-blind).
 
 ## Checksum manifest (sha256)
 
