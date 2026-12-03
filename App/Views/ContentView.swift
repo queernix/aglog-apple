@@ -254,27 +254,33 @@ struct ContentView: View {
                 // structurally flips on toggle. Structural `if` in
                 // toolbar builders never returns.
                 //
-                // THE FOLLOW-UP (this change) — closed-state visibility
-                // WITHOUT structure: the d91cd95 preference ("the button
-                // should only show when the inspector is open") is now
-                // delivered by a RENDERING treatment on the item's
-                // content (see `inspectorPopoutButton`): opacity 0 +
-                // no hit testing + accessibilityHidden + disabled when
-                // closed. Docs-check result: there is NO native per-state
-                // toolbar-item appearance mechanism — `ToolbarPlacement`
-                // (macOS 26) has accessoryBar/primary/bottomBar/bottom
-                // Ornament/customAccessoryBar/navigationBar/statusBar/
-                // tabBar/windowToolbar and NO inspector-section case, so
-                // `toolbarVisibility(_:for:)` cannot target the section;
-                // the only state-driven levers are content/opacity
-                // treatments that keep structure alive. The frame probe
-                // below still emits `inspector.toolbar.popout` events in
-                // BOTH states (opacity never touches layout) — the
-                // trace signature of "structure alive, rendering
-                // state-driven" the user's grep can confirm.
+                // THE FOLLOW-UP (superseded by the content-swap below):
+                // the opacity-only treatment delivered the d91cd95
+                // preference but its DISCLOSED RISK materialized on the
+                // 2026-12-03 retest — macOS 26 draws the glass capsule
+                // behind the ITEM, so alpha-0 content left an empty pill
+                // ("empty capsule remaining where the pop out button
+                // was"). The Branch-A docs-check claim ("no native
+                // per-state toolbar-item mechanism") was INCOMPLETE:
+                // `ToolbarContent.hidden(_:)` exists — Apple's "Adopting
+                // Liquid Glass" overview names this exact symptom and
+                // prescribes hiding the ITEM, not the view. It was
+                // evaluated and NOT taken: whether a hidden item keeps
+                // the section CLAIMED (the falsification win requires
+                // the claim in BOTH states), and whether hide/show
+                // animates rather than snaps, are unverified — a hidden
+                // item is one GUI-session probe away (the glassprobe
+                // scratch app carries a `hiddenitem` treatment ready to
+                // run). The shipped treatment is the pre-approved
+                // content-swap (see `inspectorSectionItem`): both
+                // controls permanently mounted, state-driven rendering,
+                // real content in the capsule at all times. The frame
+                // probe still emits `inspector.toolbar.popout` events
+                // in BOTH states — the trace signature of "structure
+                // alive, rendering state-driven".
                 .toolbar {
                     ToolbarItem {
-                        inspectorPopoutButton
+                        inspectorSectionItem
                     }
                 }
                 // M2.8 evidence: the inspector panel's global frame (the
@@ -376,6 +382,41 @@ struct ContentView: View {
         //    threshold; if the next trace still shows it bothering the
         //    eye, the numbers are now in place to revisit.
         //
+        // THE VARIANT TEST (2026-12-03 retest: "animation is smoother but
+        // still slightly off" — the residual stands, and with the section
+        // now PERMANENTLY claimed, the untested lever was REMOVING this
+        // modifier entirely: maybe the native inspector transition owns
+        // the dependent reflow and the transaction double-animates it).
+        // Verdict from the trace record — the reflow is OURS to animate,
+        // the modifier STAYS:
+        // - The pre-tuning trace is the discriminator: with this
+        //   modifier's spring at 0.5s, the user SAW the chrome (toolbar
+        //   band + detail) travel ~500ms while the panel arrived in the
+        //   native ~220ms — the reflow's duration DEMONSTRABLY followed
+        //   OUR spring. The native transition animates the PANEL; it
+        //   does not own the dependent layout. (The old conditional
+        //   item's close-direction 4-6ms snap was the SECTION's
+        //   structural dematerialization — un-animated by ANY system —
+        //   not evidence that the band ignores transactions.)
+        // - Docs are SILENT on `.inspector`'s animation ownership (its
+        //   reference says only "inserts an inspector"; nothing states
+        //   the presentation animates dependent layout) — so this is
+        //   inference from the trace record, labeled as such.
+        // - Therefore removing the modifier would leave the reflow with
+        //   NO animator: the band + detail snap to their end states
+        //   while the panel still slides — recreating the M2.9-era
+        //   "toolbar expands to fill before the panel finishes sliding
+        //   closed" jank, and the content-swap crossfade (see
+        //   `inspectorSectionItem`) would pop instead of fading.
+        // THE ONE-LINE FLIP (the other variant, for the user's trace):
+        // delete the `.animation` line below. If the user's trace shows
+        // the reflow STILL animating both directions without it —
+        // toolbar.* and inspector.panel frame events interleaved over
+        // the same ~220ms with no 4-6ms snap — then the native
+        // transition DOES own the reflow, the transaction is redundant,
+        // and the no-modifier build ships (fewer modifiers, and the
+        // residual seam may shrink to the panel alone).
+        //
         // The END states are what the XCUI gates assert; this only changes
         // how the system gets there.
         .animation(Self.inspectorToggleAnimation, value: graphModel.inspectorPresented)
@@ -410,37 +451,53 @@ struct ContentView: View {
     /// permanently (the falsification result: the d91cd95 structural
     /// conditional was the un-animated-pop culprit; with the item always
     /// declared the section stays claimed and both toggle directions
-    /// animate). The payload is the Tier-3 escalation, surfacing the
-    /// pop-out panel with a visible control for the first time (previously
-    /// View-menu/context-menu only — the mouse-first rule: "if it isn't
-    /// obvious, it isn't there"), driving the SAME model path as the menu
-    /// and context items.
+    /// animate).
     ///
-    /// VISIBILITY WITHOUT STRUCTURE (the d91cd95 preference, delivered):
-    /// "the button should only show when the inspector is open." The closed
-    /// state makes the content fully invisible through a RENDERING
-    /// treatment — never a structural flip, which the falsification
-    /// convicted (structural `if` in a toolbar builder = un-animated pop,
-    /// both directions):
-    /// - `.opacity(0)` — pure rendering; the item keeps its frame, so the
-    ///   section claim and the toolbar's layout are untouched, and the
-    ///   opacity change itself rides the inspector-toggle transaction
-    ///   (a coordinated crossfade instead of the old first-appearing
-    ///   pop).
-    /// - `.allowsHitTesting(false)` + `.disabled` — an invisible control
-    ///   must not be clickable or keyboard-focusable (full keyboard
-    ///   access).
-    /// - `.accessibilityHidden` — an invisible control must not be in the
-    ///   accessibility tree (VoiceOver/CYCUI never encounter it); this is
-    ///   also what the XCUI closed-state gate asserts.
-    /// DISCLOSED RISK (eyeball item): if macOS 26's Liquid Glass draws an
-    /// empty capsule for alpha-0 toolbar content, the closed state would
-    /// show a blank trailing pill — if the user sees that, the fallback is
-    /// the content-swap variant (closed state hosts the toggle-inspector
-    /// glyph instead), same structure, disclosed for the user's call.
-    private var inspectorPopoutButton: some View {
+    /// THE CONTENT-SWAP (2026-12-03 retest: "when the docked inspector is
+    /// closed, there is an empty capsule remaining where the pop out button
+    /// was" — the Branch-A DISCLOSED RISK materialized). macOS 26 draws
+    /// the Liquid Glass capsule behind the TOOLBAR ITEM, not the content:
+    /// Apple's "Adopting Liquid Glass" overview names exactly this symptom
+    /// ("If you see an empty toolbar item without any content, your app
+    /// might be hiding the view in the toolbar item instead of the item
+    /// itself") and WWDC25-310 confirms "NSToolbar automatically puts the
+    /// glass material behind every toolbar item". So alpha-0 content keeps
+    /// a drawn-but-empty capsule. The pre-approved fallback replaces the
+    /// invisible-nothing with a REAL closed-state affordance: the item
+    /// permanently hosts BOTH controls in a ZStack, one visible per
+    /// state, each with the full state-driven rendering treatment
+    /// (opacity + hit-testing + accessibilityHidden + disabled) — NO
+    /// structural flips anywhere, and the capsule hosts real content at
+    /// ALL times, mid-crossfade included (the crossfade rides the
+    /// presentation-host transaction). The item's frame is the ZStack
+    /// union, CONSTANT across states — the section band keeps its width
+    /// through the toggle (no extra geometry churn for the animation).
+    ///
+    /// - OPEN: the pop-out escalation, exactly as before (the Tier-3
+    ///   affordance, driving `showInspectorPanel()`).
+    /// - CLOSED: a "Show Inspector" affordance (the `sidebar.trailing`
+    ///   glyph + label, driving `inspectorPresented.toggle()` — the SAME
+    ///   model path as the trailing Toggle Inspector button and ⌘I). This
+    ///   duplicates the trailing toggle's action, disclosed: the capsule
+    ///   constraint means the closed state cannot show nothing (the
+    ///   documented item-level alternative — `ToolbarContent.hidden(_:)`
+    ///   — was evaluated and NOT taken: whether a hidden item keeps the
+    ///   section CLAIMED, and whether its hide/show animates rather than
+    ///   snapping, are both unverified, and the falsification win requires
+    ///   the claim to hold in BOTH states; see the comment above the
+    ///   `.animation` line). The payoff: the one-action-way-back rule —
+    ///   the trailing slot where the inspector went offers the obvious way
+    ///   back, labeled ("if it isn't obvious, it isn't there").
+    ///
+    /// The trace keeps `inspector.toolbar.popout` frame events in BOTH
+    /// states (the probe mounts on the ZStack, outside both opacity
+    /// treatments) — structure alive, rendering state-driven.
+    private var inspectorSectionItem: some View {
         let presented = graphModel.inspectorPresented
-        return Button {
+
+        // OPEN-state content — the pop-out button, byte-for-byte the
+        // pre-swap treatment's payload.
+        let popout = Button {
             graphModel.showInspectorPanel()
         } label: {
             Label("Show Inspector as Panel", systemImage: "rectangle.on.rectangle")
@@ -454,11 +511,33 @@ struct ContentView: View {
         .opacity(presented ? 1 : 0)
         .allowsHitTesting(presented)
         .accessibilityHidden(!presented)
+
+        // CLOSED-state content — the re-open affordance (the content-swap
+        // half). Mirrors the trailing Toggle Inspector button's glyph and
+        // model path; labeled so the capsule reads as a button, not a
+        // blank pill with a stray icon.
+        let reopen = Button {
+            graphModel.inspectorPresented.toggle()
+        } label: {
+            Label("Show Inspector", systemImage: "sidebar.trailing")
+        }
+        .accessibilityLabel("Show inspector")
+        .help("Show the docked inspector")
+        .disabled(presented) // inactive (invisible) while open — no focus
+        .accessibilityIdentifier("inspector.toolbar.reopen")
+        .opacity(presented ? 0 : 1)
+        .allowsHitTesting(!presented)
+        .accessibilityHidden(presented)
+
+        return ZStack {
+            popout
+            reopen
+        }
         .background(
             // Same evidence loop as the GraphView toolbar tags: the section
             // item's frame is the before/after the inspector-toggle grep
-            // reads for the inspector's own band. Mounted OUTSIDE the
-            // opacity treatment, so it keeps emitting in BOTH states —
+            // reads for the inspector's own band. Mounted OUTSIDE both
+            // opacity treatments, so it keeps emitting in BOTH states —
             // the trace's proof that structure stayed claimed while the
             // rendering went state-driven.
             GeometryReader { geo in

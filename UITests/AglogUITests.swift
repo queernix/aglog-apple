@@ -352,7 +352,9 @@ final class AglogUITests: XCTestCase {
         // claim item (the pop-out escalation) is PRESENT and visible in
         // the OPEN state — and the closed state exposes NO pop-out item
         // to the accessibility tree (opacity 0 + accessibilityHidden;
-        // asserted per state by the toggle gate (f) test, which also
+        // it instead hosts the content-swap's "Show Inspector" reopen
+        // affordance — real content in the capsule, no empty pill.
+        // Asserted per state by the toggle gate (f) test, which also
         // verifies the frame probe keeps tracing in BOTH states — the
         // structure that claims the section never flips).
         let popout = app.buttons["inspector.toolbar.popout"]
@@ -945,21 +947,31 @@ final class AglogUITests: XCTestCase {
         if !inspector.exists { toggle.click() }
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
-        // VISIBILITY-WITHOUT-STRUCTURE gate (2026-12-03 follow-up to the
-        // falsification experiment): the item is declared UNCONDITIONALLY
-        // (the section stays claimed in BOTH states — the falsification's
-        // both-directions win), and the closed state is now INVISIBLE BY
-        // RENDERING: opacity 0 + allowsHitTesting(false) +
-        // accessibilityHidden + disabled. So the AX tree sees the pop-out
-        // item ONLY while the inspector is presented — the d91cd95 absence
-        // form returns, asserted here per state, while the TRACE keeps
-        // `inspector.toolbar.popout` frame events in BOTH states (the
-        // frame probe is opacity-independent — structure alive, rendering
-        // state-driven; the user's grep confirms both halves).
+        // VISIBILITY-WITHOUT-STRUCTURE gate (2026-12-03 retest round two:
+        // the CONTENT-SWAP). The item is declared UNCONDITIONALLY (the
+        // section stays claimed in BOTH states — the falsification's
+        // both-directions win) and permanently hosts BOTH affordances in
+        // a ZStack, one VISIBLE per state (the empty-capsule fix: macOS
+        // 26 draws the glass behind the ITEM, so the closed state shows
+        // a real "Show Inspector" affordance instead of alpha-0 nothing
+        // — the retest's "empty capsule remaining where the pop out
+        // button was" is gone BY CONSTRUCTION). So the AX tree sees the
+        // pop-out item ONLY while the inspector is presented, and the
+        // reopen affordance ONLY while it is closed — each control
+        // carries the full state-driven rendering treatment
+        // (opacity + hit-testing + accessibilityHidden + disabled).
+        // The TRACE keeps `inspector.toolbar.popout` frame events in
+        // BOTH states (the probe mounts on the ZStack, outside both
+        // treatments — structure alive, rendering state-driven).
         let popout = app.buttons["inspector.toolbar.popout"]
+        let reopen = app.buttons["inspector.toolbar.reopen"]
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
             "the pop-out toolbar item must exist while the inspector is presented"
+        )
+        XCTAssertFalse(
+            reopen.exists,
+            "the reopen affordance must not be exposed while the inspector is presented (accessibilityHidden when open)"
         )
 
         let search = app.descendants(matching: .any)["toolbar.search"]
@@ -981,32 +993,43 @@ final class AglogUITests: XCTestCase {
         let beforeClose = currentTraceSequence()
         toggle.click()
         XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
-        // VISIBILITY-WITHOUT-STRUCTURE gate, closed half: the pop-out
-        // item is STILL DECLARED (the section stays claimed — the
-        // falsification's both-directions win is untouched), but its
-        // closed-state rendering is opacity 0 + accessibilityHidden, so
-        // the AX tree must NOT see it — the restored d91cd95 absence
-        // form, delivered without a structural flip. (The frame probe
-        // keeps tracing `inspector.toolbar.popout` in this state; only
-        // the ACCESSIBILITY visibility is asserted absent here.)
+        // VISIBILITY-WITHOUT-STRUCTURE gate, closed half: the item is
+        // STILL DECLARED (the section stays claimed — the falsification's
+        // both-directions win is untouched), and the closed state now
+        // hosts the CONTENT-SWAP affordance — the pop-out control is
+        // opacity 0 + accessibilityHidden (the d91cd95 absence form,
+        // delivered without a structural flip), while the reopen
+        // affordance IS exposed: the closed-state capsule shows "Show
+        // Inspector" (the empty-capsule fix). (The frame probe keeps
+        // tracing `inspector.toolbar.popout` in this state; only the
+        // ACCESSIBILITY exposure per control is asserted here.)
         XCTAssertTrue(
             popout.waitForNonExistence(timeout: 5),
             "the closed-state toolbar must not expose the pop-out item "
                 + "(opacity 0 + accessibilityHidden — the d91cd95 preference, structure intact)"
         )
+        XCTAssertTrue(
+            reopen.waitForExistence(timeout: 5),
+            "the closed-state toolbar must expose the reopen affordance "
+                + "(the content-swap: real content in the section capsule, no empty pill)"
+        )
         try waitForTraceSettle()
         try assertToolbarSlide(since: beforeClose, direction: .right)
 
-        // REOPEN: the panel returns — the items slide LEFT by ~270, and
-        // the pop-out item becomes visible again WITH the presented
-        // inspector (the rendering treatment is state-driven, not
-        // structural — no remount, the item was there all along).
+        // REOPEN: the panel returns — the items slide LEFT by ~270, the
+        // pop-out item becomes visible again WITH the presented inspector,
+        // and the reopen affordance hides (the swap is state-driven, not
+        // structural — no remount, both controls were there all along).
         let beforeOpen = currentTraceSequence()
         toggle.click()
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present again")
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
             "the pop-out item must be visible again with the reopened inspector"
+        )
+        XCTAssertTrue(
+            reopen.waitForNonExistence(timeout: 5),
+            "the reopen affordance must hide again with the reopened inspector (accessibilityHidden when open)"
         )
         try waitForTraceSettle()
         try assertToolbarSlide(since: beforeOpen, direction: .left)
