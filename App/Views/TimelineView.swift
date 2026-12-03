@@ -102,6 +102,7 @@ struct TimelineView: View {
             } description: {
                 Text("The timeline shows one project's sessions and activities. Choose a project from the Dataset menu (toolbar or File ▸ Dataset), or here:")
             }
+            .textSelection(.enabled)
             if !model.projects.isEmpty {
                 Picker("Project", selection: projectSelectionBinding) {
                     Text("Select…").tag(String?.none)
@@ -130,6 +131,7 @@ struct TimelineView: View {
                     .buttonStyle(.borderedProminent)
             }
         }
+        .textSelection(.enabled)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

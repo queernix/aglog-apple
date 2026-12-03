@@ -40,6 +40,7 @@ struct HistoryPopover: View {
                     .font(.callout)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .textSelection(.enabled)
                 Spacer(minLength: 8)
                 Button("Return to Latest") {
                     history.returnToLatest()
@@ -82,6 +83,7 @@ struct HistoryPopover: View {
                     systemImage: "clock.arrow.circlepath",
                     description: Text("The database has no commits — history appears as agents log.")
                 )
+                .textSelection(.enabled)
                 .frame(width: 360, height: 220)
             } else {
                 revisionList

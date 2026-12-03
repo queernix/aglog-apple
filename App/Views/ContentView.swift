@@ -768,11 +768,13 @@ struct ContentView: View {
                 systemImage: Destination.review.systemImage,
                 description: Text("In development — the curation report (findings grouped by kind, suggested links, and the apply dialog) arrives in milestone M4. Run `aglog review` in your terminal for the report today.")
             )
+            .textSelection(.enabled)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityIdentifier("review.placeholder")
         case nil:
             Text("Select a destination in the sidebar")
                 .foregroundStyle(.secondary)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

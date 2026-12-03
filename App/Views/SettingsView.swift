@@ -34,7 +34,7 @@ private struct SettingsConfigForm: View {
                 SecureField("Bearer token (optional)", text: $config.token)
                     .accessibilityIdentifier("settings.token")
                 if let warning = config.tokenStoreError {
-                    Text(warning)
+                    CopyableMessageText(text: warning)
                         .font(.footnote)
                         .foregroundStyle(.orange)
                         .accessibilityIdentifier("settings.tokenStoreError")

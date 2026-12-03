@@ -52,8 +52,10 @@ struct ConnectionView: View {
                     LabeledContent("Server up", value: meta.isUp ? "yes" : "no")
                 }
                 if let error = appModel.lastError {
-                    // FR-17: non-blocking banner with a Reconnect action.
-                    Text(error)
+                    // FR-17: non-blocking banner with a Reconnect action —
+                    // the verbatim text rides the shared selectable
+                    // component (the copyable-error rule, 2026-12-03 report).
+                    CopyableMessageText(text: error)
                         .foregroundStyle(.red)
                     Button("Reconnect") {
                         Task { await appModel.probeOnce() }
@@ -75,7 +77,7 @@ struct ConnectionView: View {
                     LabeledContent("Nodes", value: String(nodes))
                     LabeledContent("Links", value: String(links))
                 } else if let error = appModel.graphFetchError {
-                    Text(error).foregroundStyle(.red)
+                    CopyableMessageText(text: error).foregroundStyle(.red)
                 } else {
                     Text("No graph data yet — agents log with `aglog session start`…")
                         .foregroundStyle(.secondary)

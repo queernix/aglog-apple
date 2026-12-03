@@ -75,6 +75,7 @@ struct QuickLookPopover: View {
                 Text("Couldn't load the document summary.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
             .accessibilityLabel("Document summary unavailable")
         } else if let document = model.quickLookDocument {

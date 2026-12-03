@@ -92,6 +92,10 @@ struct LibraryErrorState: View {
             Button("Retry") { retry() }
                 .buttonStyle(.borderedProminent)
         }
+        // State-level selection carries the TITLE copy too (the 2026-12-03
+        // report named titles as well) — the description already rides
+        // `CopyableMessageText`.
+        .textSelection(.enabled)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

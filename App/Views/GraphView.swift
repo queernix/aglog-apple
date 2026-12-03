@@ -1318,6 +1318,7 @@ struct GraphEmptyState: View {
                 Button("Reload", action: reload)
             }
         }
+        .textSelection(.enabled)
     }
 }
 
@@ -1335,6 +1336,7 @@ struct GraphAllFilteredOutState: View {
             Button("Show All Types", action: showAll)
                 .buttonStyle(.borderedProminent)
         }
+        .textSelection(.enabled)
     }
 }
 
@@ -1345,12 +1347,22 @@ struct GraphErrorState: View {
     /// Retry = one action that re-probes the connection AND refetches.
     let retry: () -> Void
 
+    /// What the error state's Copy affordance lands on the pasteboard: the
+    /// FULL verbatim message — multi-line DecodingError text included
+    /// (bug-report paste ready; the same contract as `LibraryErrorState`).
+    var copyPayload: String { message }
+
     var body: some View {
         ContentUnavailableView {
             Label("Couldn't load the graph", systemImage: "exclamationmark.triangle")
         } description: {
+            // 2026-12-03 report (the standing follow-up): the verbatim
+            // DETAIL rides the shared selectable component — the whole
+            // multi-line technical message copies (select the text, or
+            // right-click and Copy); no more screenshot-and-retype to
+            // file a bug.
             VStack(spacing: 6) {
-                Text(message)
+                CopyableMessageText(text: message)
                 Text("Check that `aglog serve` is running, then retry.")
                     .foregroundStyle(.tertiary)
             }
@@ -1358,6 +1370,10 @@ struct GraphErrorState: View {
             Button("Retry", action: retry)
                 .buttonStyle(.borderedProminent)
         }
+        // State-level selection carries the TITLE copy too — the report
+        // named the whole block ("Couldn't load the graph" included)
+        // un-copyable.
+        .textSelection(.enabled)
         .frame(maxWidth: .infinity, maxHeight: .infinity) // never mid-canvas
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Couldn't load the graph. \(message)")

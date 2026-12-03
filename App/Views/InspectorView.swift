@@ -23,6 +23,7 @@ struct InspectorView: View {
                     systemImage: "sidebar.trailing",
                     description: Text("Click a node in the graph to inspect its document.")
                 )
+                .textSelection(.enabled)
             case .loading:
                 ProgressView("Loading document…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -36,10 +37,14 @@ struct InspectorView: View {
                     ContentUnavailableView {
                         Label("Couldn't load the document", systemImage: "exclamationmark.triangle")
                     } description: {
-                        if case .failed(let message) = model.phase { Text(message) }
+                        // The verbatim failure detail rides the shared
+                        // selectable component (the copyable-error rule,
+                        // 2026-12-03 report).
+                        if case .failed(let message) = model.phase { CopyableMessageText(text: message) }
                     } actions: {
                         Button("Retry") { Task { await model.retry() } }
                     }
+                    .textSelection(.enabled)
                 }
             }
         }
@@ -254,7 +259,8 @@ struct InspectorView: View {
         HStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle")
                 .foregroundStyle(.secondary)
-            Text(message).lineLimit(2)
+            CopyableMessageText(text: message)
+                .lineLimit(2)
             Spacer(minLength: 8)
             Button("Retry") { Task { await model.retry() } }
                 .controlSize(.small)

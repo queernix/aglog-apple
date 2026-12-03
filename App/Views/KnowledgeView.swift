@@ -82,6 +82,7 @@ struct KnowledgeView: View {
             } description: {
                 Text("Knowledge is listed per project — and this project has no activity in the \(model.daysWindow.title) window. Widen the window or choose another project.")
             }
+            .textSelection(.enabled)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .populated:
             knowledgeList
@@ -109,6 +110,7 @@ struct KnowledgeView: View {
             } description: {
                 Text("Knowledge is listed per project. Choose a project from the Dataset menu (toolbar or File ▸ Dataset), or here:")
             }
+            .textSelection(.enabled)
             if !model.projects.isEmpty {
                 Picker("Project", selection: projectSelectionBinding) {
                     Text("Select…").tag(String?.none)
@@ -136,6 +138,7 @@ struct KnowledgeView: View {
                 } description: {
                     Text("This project's timeline has activity, but no knowledge entries yet — agents record lessons with `aglog know`.")
                 }
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if entries.isEmpty {
                 ContentUnavailableView {
@@ -143,6 +146,7 @@ struct KnowledgeView: View {
                 } description: {
                     Text("No knowledge matches “\(model.knowledgeSearchText)”. Clear the search to see all \(model.knowledgeEntries.count) entr\(model.knowledgeEntries.count == 1 ? "y" : "ies").")
                 }
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: $selectedEntryIDs) {
