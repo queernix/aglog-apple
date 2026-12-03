@@ -23,6 +23,14 @@ struct InspectorView: View {
                     systemImage: "sidebar.trailing",
                     description: Text("Click a node in the graph to inspect its document.")
                 )
+                // Fill the inspector column (mirroring the .loading case):
+                // without this the empty state sizes intrinsically, the
+                // VStack{inspectorPanelHeader; InspectorView} centers as a
+                // unit in the .inspector region, and the panel header rides
+                // into the vertical middle instead of pinning to the top
+                // (VM-suite evidence: the popout rendered centered at
+                // y=431 in an 800-tall panel, top blank).
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .textSelection(.enabled)
             case .loading:
                 ProgressView("Loading document…")
