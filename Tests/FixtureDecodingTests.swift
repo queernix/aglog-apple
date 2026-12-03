@@ -48,18 +48,22 @@ struct FixtureDecodingTests {
         #expect(meta.revision == "")
     }
 
-    @Test func graphFixtureDecodesAllEightNodeTypesAndAllFourteenRels() throws {
+    @Test func graphFixtureDecodesAllEightNodeTypesAndFourteenOfFifteenRels() throws {
         let graph = try Fixtures.decode(GraphPayload.self, from: "graph.json")
         // 14 nodes: 2 Actor, 1 Project, 2 Session, 4 Activity, 2 Knowledge,
         // 1 Concept, 1 Artifact, 1 Repository — the fixture exercises all 8 node types.
         #expect(graph.nodes.count == 14)
         let types = Set(graph.nodes.map(\.type))
         #expect(types == Set(NodeType.allCases))
-        // 23 links exercising all 14 rels (spec §3.2 normative link.rel set).
+        // 23 links exercising 14 of the 15 rels (spec §3.2 normative link.rel
+        // set). co_mention (migration 004) is ABSENT by corpus design: pairs
+        // derive only when ONE write references 2+ existing projects, and the
+        // fixture corpus holds a single project — its decode gate lives in
+        // CoMentionTests.
         #expect(graph.links.count == 23)
         let rels = Set(graph.links.map(\.rel))
-        #expect(rels == Set(LinkRel.allCases))
-        #expect(LinkRel.allCases.count == 14)
+        #expect(rels == Set(LinkRel.allCases.filter { $0 != .coMention }))
+        #expect(LinkRel.allCases.count == 15)
         // Spot-check identity + direction (source = subject, target = object).
         let sacct = graph.nodes.first { $0.id == "Concept/sacct" }
         #expect(sacct?.type == .concept)

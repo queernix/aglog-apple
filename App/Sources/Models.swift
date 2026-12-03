@@ -10,7 +10,7 @@ import Foundation
 //   fields; `JSONDecoder` ignores unknown keys by default. Where a field's *value set*
 //   is known to grow additively (review `kind`, `severity`, finding `suggested_predicate`)
 //   the model is tolerant of unknown values instead of throwing.
-// - Normative frozen enumerations (`node.type` 8 kinds, `link.rel` 14 rels) are strict
+// - Normative frozen enumerations (`node.type` 8 kinds, `link.rel` 15 rels) are strict
 //   enums: an out-of-set value from a v1 server is a spec violation and should fail loudly.
 // - Timestamps are kept as RFC 3339 strings (spec §3.2); client-side Date parsing is
 //   deferred to the M3 cadence chart, which is the first consumer.
@@ -121,8 +121,11 @@ public enum NodeType: String, Decodable, Encodable, Hashable, Sendable, CaseIter
     case repository = "Repository"
 }
 
-/// Normative `link.rel` set (spec §3.2): 14 rels. Edge direction is triple direction:
-/// source is the subject, target the object.
+/// Normative `link.rel` set (spec §3.2): 15 rels. Edge direction is triple
+/// direction: source is the subject, target the object — except `co_mention`
+/// (migration 004), whose canonical smaller-id→larger-id direction is a
+/// storage detail, not a flow direction: it renders as undirected
+/// Project↔Project affinity.
 public enum LinkRel: String, Decodable, Encodable, Hashable, Sendable, CaseIterable {
     case actor
     case project
@@ -138,6 +141,7 @@ public enum LinkRel: String, Decodable, Encodable, Hashable, Sendable, CaseItera
     case repositories
     case parent
     case actors
+    case coMention = "co_mention"
 }
 
 public struct GraphNode: Decodable, Hashable, Sendable {

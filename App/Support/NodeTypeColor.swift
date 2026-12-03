@@ -51,7 +51,11 @@ enum NodeTypeColor {
 }
 
 /// Edge colors (FR-4: "edge color MAY vary by rel") — grouped system colors
-/// only. Provenance/lineage rels render dashed.
+/// only. Lineage rels (`supersedes`, `parent`) render dashed. `co_mention`
+/// (migration 004) renders with the undirected-affinity family — grouped
+/// with `related_to`/`part_of`, solid: the spec calls it undirected
+/// Project↔Project affinity (the changelog's "provenance edge" refers to
+/// its write-time DERIVATION, not lineage rendering).
 enum EdgeColor {
     static func color(for rel: LinkRel) -> Color {
         switch rel {
@@ -60,14 +64,15 @@ enum EdgeColor {
         case .session, .parent: .indigo
         case .mentions, .about: .green
         case .produced: .pink
-        case .relatedTo, .partOf: .blue
+        case .relatedTo, .partOf, .coMention: .blue
         case .discoveredIn: .purple
         case .supersedes: .red
         case .repository, .repositories: .yellow
         }
     }
 
-    /// Lineage/provenance edges draw dashed to distinguish them at a glance.
+    /// Lineage edges draw dashed to distinguish them at a glance
+    /// (`supersedes`, `parent` only — never `co_mention`).
     static func isDashed(_ rel: LinkRel) -> Bool {
         rel == .supersedes || rel == .parent
     }
