@@ -543,6 +543,18 @@ final class AglogUITests: XCTestCase {
     /// Tier 3: the View menu's "Show Inspector as Panel" opens the pop-out
     /// window and hides the docked column (two presentations of one
     /// selection — never both).
+    ///
+    /// CONTENT-FIT HEIGHT GATE (user report 2026-12-03: the old fixed
+    /// 340×520 default "truncates longer documents and forces scrolling
+    /// on first open"): the panel's initial height is now content-driven
+    /// (AglogApp's `defaultWindowPlacement` — Apple's documented
+    /// sizeThatFits + WindowPlacement pattern), clamped to the screen's
+    /// visible-frame height, still user-resizable. The gate asserts the
+    /// MATH, deterministically, from the app's own `panel_placement`
+    /// trace line: the content measured (> 0 — a real document's Form),
+    /// and the applied height == clamp(natural, 320, screen visible
+    /// height). Plus the window frame itself: tall enough to contain the
+    /// applied content height, at the designed 340 width.
     func testShowInspectorAsPanelOpensPopOutWindow() throws {
         let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -551,12 +563,18 @@ final class AglogUITests: XCTestCase {
         let canvas = app.descendants(matching: .any)["graph.canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 30), "graph canvas must exist")
 
-        // Present the dock, then take the panel path.
-        let toggle = app.buttons["toolbar.toggleInspector"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        // Give the panel CONTENT to fit: escalate a real document the way
+        // the user does — node click → quick-look → "Open in Inspector"
+        // (the docked study surface over that document; the shared
+        // InspectorModel carries it into the panel).
+        let nodeButton = canvas.descendants(matching: .button).firstMatch
+        XCTAssertTrue(nodeButton.waitForExistence(timeout: 30), "graph must populate")
+        nodeButton.click()
+        let escalate = app.buttons["quicklook.openInInspector"]
+        XCTAssertTrue(escalate.waitForExistence(timeout: 10), "the escalate affordance must exist")
+        escalate.click()
         let docked = app.descendants(matching: .any)["inspector.panel"]
-        if !docked.exists { toggle.click() }
-        XCTAssertTrue(docked.waitForExistence(timeout: 10))
+        XCTAssertTrue(docked.waitForExistence(timeout: 10), "escalation must present the docked inspector")
 
         let viewMenu = try openMenuBarMenu(titled: "View")
         // Exact declared title (AglogCommands.swift — this one has no ellipsis).
@@ -565,11 +583,51 @@ final class AglogUITests: XCTestCase {
             panelItem.waitForExistence(timeout: 5),
             "the View menu panel item must exist — actual View-menu items: \(menuItemLabels(of: viewMenu))"
         )
+        let beforePanel = currentTraceSequence()
         panelItem.click()
 
         let panel = app.descendants(matching: .any)["inspector.popout"]
         XCTAssertTrue(panel.waitForExistence(timeout: 10), "the pop-out panel window must open")
         XCTAssertFalse(docked.exists, "opening the panel hides the docked column")
+
+        // The placement math, read back from the app's own trace line.
+        let placementLines = try traceLines(since: beforePanel)
+            .filter { $0.contains("ev=panel_placement") }
+        guard let placement = placementLines.last,
+              let naturalText = field("natural", in: placement),
+              let capText = field("cap", in: placement),
+              let appliedText = field("applied", in: placement),
+              let natural = Double(naturalText),
+              let cap = Double(capText),
+              let applied = Double(appliedText) else {
+            XCTFail("the panel_placement trace line is missing or unparseable — content-driven sizing did not run: \(placementLines)")
+            return
+        }
+        XCTAssertGreaterThan(
+            natural, 0,
+            "the panel's content must have measured (a populated Form was open) — got natural=\(natural)"
+        )
+        let expected = min(max(natural, 320), cap)
+        XCTAssertEqual(
+            applied, expected, accuracy: 1.0,
+            "applied height must be clamp(natural, 320, visible-frame cap): "
+                + "natural=\(natural), cap=\(cap), applied=\(applied)"
+        )
+
+        // The window itself: tall enough to CONTAIN the applied content
+        // height (the whole point — no forced scrolling on first open for
+        // in-cap documents), at the designed 340 width.
+        let panelWindow = app.windows["Inspector"]
+        XCTAssertTrue(panelWindow.waitForExistence(timeout: 5), "the panel window must exist in the AX tree")
+        let frame = panelWindow.frame
+        XCTAssertGreaterThanOrEqual(
+            frame.height, CGFloat(applied),
+            "the panel window (\(frame.height)) must be at least as tall as the fitted content (\(applied))"
+        )
+        XCTAssertEqual(
+            frame.width, 340, accuracy: 2,
+            "the panel keeps its designed 340 width (user directive: width stays unless content demands otherwise)"
+        )
     }
 
     // MARK: - M3: Timeline + Knowledge (FR-8/FR-11 surfaces)

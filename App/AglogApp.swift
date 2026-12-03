@@ -82,7 +82,61 @@ struct AglogApp: App {
                 .environment(graphModel)
                 .environment(inspectorModel)
         }
-        .defaultSize(width: 340, height: 520)
+        // TIER-3 CONTENT-DRIVEN INITIAL HEIGHT (user report 2026-12-03: the
+        // old fixed default truncated longer documents — "forces scrolling
+        // on first open"; the panel should open tall enough to show ALL
+        // the inspector's contents). The idiomatic macOS 15+ mechanism is
+        // `defaultWindowPlacement`, Apple's documented pairing of
+        // `WindowLayoutRoot.sizeThatFits(_:)` with
+        // `WindowPlacement`: the closure measures the window's OWN content
+        // (the shared `InspectorModel` is already populated at escalation
+        // time — the panel opens over the same document the dock showed)
+        // and returns the initial geometry; "the placement that your
+        // function returns acts as a default for when the window first
+        // appears. People can later resize and move the window," and state
+        // restoration still restores the user's last size — the
+        // "still user-resizable after" requirement is native behavior.
+        //
+        // The measure: `sizeThatFits(ProposedViewSize(width: 340,
+        // height: nil))` — the content wraps at the panel's designed width
+        // and reports its NATURAL height (the grouped Form's full content:
+        // identity + breadcrumb + fields + references + FR-21 telemetry +
+        // raw-JSON export sections — every height-driving path is inside
+        // that one Form, so one measurement covers them all). The clamps:
+        //   • CAP at `context.defaultDisplay.visibleRect.height` — the
+        //     screen's visible-frame height, so a pathological document
+        //     can't oversize the window; beyond the cap the Form scrolls
+        //     internally (its own scroll container).
+        //   • FLOOR at 320 (`InspectorPanelView`'s own minHeight) and a
+        //     520 fallback (the previous fixed default) for a degenerate
+        //     zero measurement (e.g. the nothing-selected empty state
+        //     before the first layout).
+        // WIDTH stays 340 by design: the inspector is a narrow-column
+        // surface (the docked column is 270 wide); its rows
+        // (LabeledContent, monospaced IDs with lineLimit) wrap and
+        // truncate at the column width — no content demands a wider
+        // default, so the designed width keeps (user directive: keep
+        // width unless the content demands otherwise — it does not).
+        .defaultWindowPlacement { content, context in
+            let visible = context.defaultDisplay.visibleRect
+            let natural = content.sizeThatFits(ProposedViewSize(width: 340, height: nil)).height
+            let fallback: CGFloat = 520 // the previous fixed default
+            let height = min(max(natural > 0 ? natural : fallback, 320), visible.height)
+            // Evidence (the always-on trace): the measurement + clamps +
+            // applied height, one line per new panel window — the XCUI
+            // content-fit gate reads this line and asserts the math, the
+            // user's grep reads it when eyeballing the panel's first open.
+            AglogTrace.event(
+                "panel_placement",
+                "natural=\(AglogTrace.num(natural))",
+                "cap=\(AglogTrace.num(visible.height))",
+                "applied=\(AglogTrace.num(height))",
+                "w=340"
+            )
+            // Position stays nil (both axes) — the system's default
+            // cascade placement; only the SIZE is content-driven.
+            return WindowPlacement(x: nil, y: nil, width: 340, height: height)
+        }
         Settings {
             SettingsView()
                 .environment(appModel)

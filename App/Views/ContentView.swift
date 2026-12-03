@@ -91,6 +91,18 @@ struct ContentView: View {
     /// must never be dismissed by an older timer).
     @State private var exportConfirmationEpoch = 0
 
+    /// The inspector toggle's transaction spring, tuned to the panel's
+    /// NATIVE slide (see the `.animation` comment for the derivation):
+    /// `.smooth`'s predefined duration is 0.5s (SDK interface:
+    /// `spring(duration: 0.5, bounce: 0)`), but the platform's own
+    /// inspector transition measures ~220ms on the user's ms trace —
+    /// the same spring family, duration-matched to the surface it must
+    /// stay in lockstep with. A single named constant: the measured
+    /// number is evidence, not a magic value, and the next trace re-
+    /// tunes exactly here.
+    private static let inspectorToggleAnimation =
+        Animation.smooth(duration: 0.22)
+
     var body: some View {
         // M3 (FR-10): the export result is an APP-LEVEL action result (the
         // File menu's ⌘E works from any destination), so its surface lives
@@ -232,38 +244,34 @@ struct ContentView: View {
                 // visible while the study surface is on screen ("if it
                 // isn't obvious, it isn't there").
                 //
-                // FALSIFICATION EXPERIMENT (2026-12-02, post-d91cd95):
-                // the item is declared UNCONDITIONALLY — reverting the
-                // d91cd95 conditional (`if inspectorPresented`), which
-                // made the item STRUCTURAL in the toggle: structural
-                // insertion/removal is un-animated, and the user's ms
-                // trace (taken on the conditional construction) shows
-                // the close direction snapping the ENTIRE toolbar to
-                // final positions in 4-6ms while the panel animates
-                // ~220ms separately — while the open direction, which
-                // animates the toolbar, differs only in what structurally
-                // materializes vs dematerializes. ONE variable under
-                // test: with the item permanently declared, the section
-                // is permanently claimed and NOTHING structurally flips
-                // on toggle. If both directions then animate, the
-                // conditional's structural dematerialization caused the
-                // snap (hypothesis holds; the follow-up pass then solves
-                // the closed-state visibility WITHOUT structural flips —
-                // e.g. a content-swapped affordance or opacity treatment
-                // that keeps the section claimed). If the close-direction
-                // snap persists, the `.inspector` machinery itself is
-                // convicted and Construction B (NSSplitViewController)
-                // proceeds.
+                // FALSIFICATION RESULT (2026-12-02→03, the OVERTURNED-BY
+                // -EXPERIMENT entry in the skill): with the item UNCONDI
+                // TIONAL, the user's trace shows the toolbar animating
+                // BOTH toggle directions — the d91cd95 conditional (a
+                // structural `if`) was the un-animated-pop culprit all
+                // along. The item therefore stays declared PERMANENTLY:
+                // the section is permanently claimed and nothing
+                // structurally flips on toggle. Structural `if` in
+                // toolbar builders never returns.
                 //
-                // KNOWN, ACCEPTED cosmetic consequence (the d91cd95
-                // catch, re-disclosed): macOS 26 keeps dismissed
-                // inspector-builder toolbar content mounted in the main
-                // toolbar, so the pop-out button again renders in the
-                // CLOSED state's toolbar — this experiment intentionally
-                // accepts that; one variable at a time. The frame probe
-                // below now emits in BOTH states, so
-                // `inspector.toolbar.popout` trace events exist closed
-                // too; the user's toggle grep reads them either way.
+                // THE FOLLOW-UP (this change) — closed-state visibility
+                // WITHOUT structure: the d91cd95 preference ("the button
+                // should only show when the inspector is open") is now
+                // delivered by a RENDERING treatment on the item's
+                // content (see `inspectorPopoutButton`): opacity 0 +
+                // no hit testing + accessibilityHidden + disabled when
+                // closed. Docs-check result: there is NO native per-state
+                // toolbar-item appearance mechanism — `ToolbarPlacement`
+                // (macOS 26) has accessoryBar/primary/bottomBar/bottom
+                // Ornament/customAccessoryBar/navigationBar/statusBar/
+                // tabBar/windowToolbar and NO inspector-section case, so
+                // `toolbarVisibility(_:for:)` cannot target the section;
+                // the only state-driven levers are content/opacity
+                // treatments that keep structure alive. The frame probe
+                // below still emits `inspector.toolbar.popout` events in
+                // BOTH states (opacity never touches layout) — the
+                // trace signature of "structure alive, rendering
+                // state-driven" the user's grep can confirm.
                 .toolbar {
                     ToolbarItem {
                         inspectorPopoutButton
@@ -323,34 +331,54 @@ struct ContentView: View {
         // if the snap persists instead, the machinery is convicted and
         // Construction B (NSSplitViewController) proceeds.
         //
-        // Docs findings (the native transaction model): the inspector is
-        // a structural presentation whose slide, the toolbar SECTION the
-        // builder content materializes (WWDC23-10161), and the main items'
-        // reflow are all downstream of ONE state value —
-        // `inspectorPresented` — but the platform does NOT animate the
-        // dependent toolbar changes on its own: measured by the user's
-        // own report on the pre-fix build (button pops first, toolbar
-        // expands before the panel finishes closing), the conditional
-        // structural flip lands with no transaction while the panel slides
-        // internally — the staged jank. The native coordination mechanism
-        // IS the transaction (WWDC23-10156 "Explore SwiftUI animation":
-        // wrap the state change and every visually-changing branch rides
-        // the same animation; WWDC25-256: macOS 26 toolbar items morph
-        // within transitions and SwiftUI synchronizes content-window
-        // animations). So ONE value-scoped implicit animation at the
-        // presentation host: `.animation(_:value:)` creates the same
-        // transaction for EVERY mutation path — toolbar button, ⌘I menu
-        // command, escalation, panel handoff, and the binding's own set
-        // (divider collapse / state restoration), which withAnimation at
-        // call sites would miss. `.smooth` is the documented system spring
-        // preset. No manual animation code, no custom transitions, no
-        // split fades that remove structure early: the native toolbar
-        // owns the item's insertion/removal transition within the
-        // transaction, the panel owns its slide, and the reflow tracks
-        // both because they interpolate the same transaction. The END
-        // states are what the XCUI gates assert; this only changes how
+        // ONE ANIMATED TRANSACTION FOR THE WHOLE TOGGLE (the verified
+        // mechanism, unchanged): ONE value-scoped implicit animation at
+        // the presentation host creates the same transaction for EVERY
+        // mutation path — toolbar button, ⌘I menu command, escalation,
+        // panel handoff, and the binding's own set (divider collapse /
+        // state restoration), which withAnimation at call sites would
+        // miss. No manual animation code, no custom transitions, no
+        // split fades that remove structure early. The END states are
+        // what the XCUI gates assert; the transaction only changes how
         // the system gets there.
-        .animation(.smooth, value: graphModel.inspectorPresented)
+        //
+        // THE RESIDUAL SYNC TUNING (2026-12-03, the "delay between things
+        // moving and the panel sliding in" report — the user's trace shows
+        // the detail/panel frames leading the toolbar frames by ~3-12ms).
+        // Two findings, from the docs + the SDK interface + the trace:
+        //
+        // 1. THE SPRING MISMATCH (the dominant term): the panel slide is
+        //    the NATIVE inspector transition — AppKit-side, not ours to
+        //    parameterize (the `.inspector` docs expose no animation
+        //    control; WWDC23-10156/SDK interface: `.smooth` is
+        //    `spring(duration: 0.5, bounce: 0)`). The user's ms trace
+        //    measured the native slide at ~220ms — so the pre-tuning
+        //    transaction put the toolbar/detail reflow on a 500ms spring
+        //    while the panel arrives in ~220ms: the chrome kept traveling
+        //    more than twice as long as the panel, which reads as "things
+        //    still moving after the panel has settled." Unification is
+        //    only possible from OUR side: match the transaction's spring
+        //    to the MEASURED native slide — `.smooth(duration: 0.22)`,
+        //    same spring family (no bounce, like the panel's slide),
+        //    same transaction mechanism (both-directions animation
+        //    preserved — this changes timing characteristics only,
+        //    never structure).
+        // 2. THE START OFFSET (the residual, not directly fixable): the
+        //    few-ms lead is the documented SwiftUI↔AppKit animation seam
+        //    ("Unifying your app's animations": the frameworks have
+        //    different animation implementations, and timing sync across
+        //    the seam is a known troubleshooting category; the remedy it
+        //    documents — passing a SwiftUI Animation to AppKit via
+        //    NSAnimationContext.animate — only applies to AppKit call
+        //    sites WE own, and `.inspector`'s internal transition is not
+        //    one). With the durations unified, the residual offset is a
+        //    constant few-ms lead of identical curves — below perceptual
+        //    threshold; if the next trace still shows it bothering the
+        //    eye, the numbers are now in place to revisit.
+        //
+        // The END states are what the XCUI gates assert; this only changes
+        // how the system gets there.
+        .animation(Self.inspectorToggleAnimation, value: graphModel.inspectorPresented)
         .task {
             // Tier 3 (M2.6): every surface (menu bar, context menu, popover)
             // escalates through `graphModel.showInspectorPanel()`, which
@@ -378,30 +406,61 @@ struct ContentView: View {
     /// content declared in the inspector's view builder lands in "the
     /// section of the toolbar above the inspector" — without it the split
     /// view's toolbar spans the window and the panel covers its trailing
-    /// items, the 5th-report conviction). Declared UNCONDITIONALLY for
-    /// the 2026-12-02 falsification experiment (the d91cd95 conditional
-    /// made the item structural in the toggle; permanently declared, the
-    /// section stays claimed and nothing structurally flips on toggle —
-    /// accepted cost: the pop-out renders in the closed-state main
-    /// toolbar until the follow-up pass). The payload is the Tier-3
-    /// escalation, surfacing the pop-out panel with a visible control for
-    /// the first time (previously View-menu/context-menu only — the
-    /// mouse-first rule: "if it isn't obvious, it isn't there"), driving
-    /// the SAME model path as the menu and context items.
+    /// items, the 5th-report conviction). Declared UNCONDITIONALLY,
+    /// permanently (the falsification result: the d91cd95 structural
+    /// conditional was the un-animated-pop culprit; with the item always
+    /// declared the section stays claimed and both toggle directions
+    /// animate). The payload is the Tier-3 escalation, surfacing the
+    /// pop-out panel with a visible control for the first time (previously
+    /// View-menu/context-menu only — the mouse-first rule: "if it isn't
+    /// obvious, it isn't there"), driving the SAME model path as the menu
+    /// and context items.
+    ///
+    /// VISIBILITY WITHOUT STRUCTURE (the d91cd95 preference, delivered):
+    /// "the button should only show when the inspector is open." The closed
+    /// state makes the content fully invisible through a RENDERING
+    /// treatment — never a structural flip, which the falsification
+    /// convicted (structural `if` in a toolbar builder = un-animated pop,
+    /// both directions):
+    /// - `.opacity(0)` — pure rendering; the item keeps its frame, so the
+    ///   section claim and the toolbar's layout are untouched, and the
+    ///   opacity change itself rides the inspector-toggle transaction
+    ///   (a coordinated crossfade instead of the old first-appearing
+    ///   pop).
+    /// - `.allowsHitTesting(false)` + `.disabled` — an invisible control
+    ///   must not be clickable or keyboard-focusable (full keyboard
+    ///   access).
+    /// - `.accessibilityHidden` — an invisible control must not be in the
+    ///   accessibility tree (VoiceOver/CYCUI never encounter it); this is
+    ///   also what the XCUI closed-state gate asserts.
+    /// DISCLOSED RISK (eyeball item): if macOS 26's Liquid Glass draws an
+    /// empty capsule for alpha-0 toolbar content, the closed state would
+    /// show a blank trailing pill — if the user sees that, the fallback is
+    /// the content-swap variant (closed state hosts the toggle-inspector
+    /// glyph instead), same structure, disclosed for the user's call.
     private var inspectorPopoutButton: some View {
-        Button {
+        let presented = graphModel.inspectorPresented
+        return Button {
             graphModel.showInspectorPanel()
         } label: {
             Label("Show Inspector as Panel", systemImage: "rectangle.on.rectangle")
         }
         .accessibilityLabel("Show inspector as panel")
         .help("Open the inspector in a new window")
-        .disabled(!graphModel.hasPayload)
+        // Open: enabled by payload (unchanged). Closed: always disabled —
+        // the hidden control must not take keyboard focus, payload or not.
+        .disabled(!presented || !graphModel.hasPayload)
         .accessibilityIdentifier("inspector.toolbar.popout")
+        .opacity(presented ? 1 : 0)
+        .allowsHitTesting(presented)
+        .accessibilityHidden(!presented)
         .background(
             // Same evidence loop as the GraphView toolbar tags: the section
             // item's frame is the before/after the inspector-toggle grep
-            // reads for the inspector's own band.
+            // reads for the inspector's own band. Mounted OUTSIDE the
+            // opacity treatment, so it keeps emitting in BOTH states —
+            // the trace's proof that structure stayed claimed while the
+            // rendering went state-driven.
             GeometryReader { geo in
                 Color.clear
                     .onAppear { AglogTrace.frame("inspector.toolbar.popout", geo.frame(in: .global)) }
