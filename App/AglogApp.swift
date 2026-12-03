@@ -141,6 +141,20 @@ private struct AglogCommands: Commands {
         // spec §6.2). It disables honestly with no project selected (the
         // export covers one project; All Projects has no single workstream).
         CommandGroup(after: .saveItem) {
+            // M2.11 sidebar IA: the menu-bar twin of the toolbar Dataset
+            // dropdown — ONE source of truth (LibraryModel.selectProject);
+            // checkmark state via the inline Picker. Disabled honestly
+            // with no projects.
+            Menu("Dataset") {
+                Picker("Dataset", selection: datasetBinding) {
+                    Text("All Projects").tag(String?.none)
+                    ForEach(library.projects, id: \.id) { project in
+                        Text(project.name).tag(String?.some(project.id))
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+            .disabled(library.projects.isEmpty)
             Button("Export Workstream…") {
                 Task { await library.exportWorkstream() }
             }
@@ -255,6 +269,15 @@ private struct AglogCommands: Commands {
         Binding(
             get: { model.semanticK },
             set: { k in Task { await model.setSemanticK(k) } }
+        )
+    }
+
+    /// The SAME dataset path the toolbar dropdown and inline pickers drive
+    /// (M2.11 — one source of truth).
+    private var datasetBinding: Binding<String?> {
+        Binding(
+            get: { library.selectedProjectID },
+            set: { id in Task { await library.selectProject(id) } }
         )
     }
 
