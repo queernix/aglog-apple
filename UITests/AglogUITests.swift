@@ -128,29 +128,54 @@ final class AglogUITests: XCTestCase {
     /// Settings → base URL + token → back to the graph. The Keychain write
     /// may fail headless (-60008) by design; the in-memory token still
     /// reconfigures the client.
+    ///
+    /// 2026-12-03 (the 9/9 harness fix): the old path clicked the App menu
+    /// and looked the Settings item up UNDER it — and that killed every
+    /// test at the same line. Root cause: a menu's items exist in the
+    /// accessibility tree ONLY while the menu is open, and a synthesized
+    /// `click()` on a menu bar item does not reliably start AppKit's
+    /// menu-tracking session on macOS 26 — the click landed, the menu
+    /// never opened, the items query stayed empty, and "Settings menu
+    /// item must exist" failed for all nine tests identically. (The title
+    /// itself was never the problem: the lookup was `label CONTAINS
+    /// 'Settings'`, which matches both "Settings…" (U+2026 ellipsis, the
+    /// real macOS 26 title) and "Settings...".)
+    ///
+    /// PRIMARY path now: ⌘, — the shortcut the SwiftUI Settings scene
+    /// itself registers (AglogApp.swift documents it) — no menu navigation
+    /// at all. The App menu remains the FALLBACK, behind
+    /// `openMenuBarMenu(_:)'`s verified-open + retry, and every failure
+    /// dumps the actually-visible state so the next run's paste
+    /// localizes any remaining issue in one go.
     private func connectViaSettings(token: String) throws {
-        let appMenu = app.menuBars.menuBarItems["Aglog"]
-        XCTAssertTrue(appMenu.waitForExistence(timeout: 10), "menu bar must exist")
-        appMenu.click()
-        let settingsItem = appMenu.menuItems
-            .matching(NSPredicate(format: "label CONTAINS 'Settings'")).firstMatch
-        XCTAssertTrue(settingsItem.waitForExistence(timeout: 5), "Settings menu item must exist")
-        settingsItem.click()
+        try openSettings()
 
-        let settingsWindow = app.windows.firstMatch
-        let baseURLField = settingsWindow.textFields["settings.baseURL"]
-        XCTAssertTrue(baseURLField.waitForExistence(timeout: 10), "Settings base URL field must exist")
+        // The fields are queried APP-SCOPED, not `windows.firstMatch` —
+        // window ordering is not guaranteed, and the identifiers are the
+        // stable contract (SettingsView.swift declares both).
+        let baseURLField = app.textFields["settings.baseURL"]
+        XCTAssertTrue(
+            baseURLField.waitForExistence(timeout: 10),
+            "Settings base URL field (settings.baseURL) must exist — windows: \(windowTitles())"
+        )
         baseURLField.click()
-        baseURLField.typeText("http://127.0.0.1:8787")
+        // The field may be pre-populated (persisted or default URL):
+        // select-all so typing REPLACES, never appends into an invalid URL.
+        baseURLField.typeKey("a", modifierFlags: [.command])
+        baseURLField.typeText(Self.baseURL)
 
-        let tokenField = settingsWindow.secureTextFields["settings.token"]
-        XCTAssertTrue(tokenField.waitForExistence(timeout: 5), "Settings token field must exist")
+        let tokenField = app.secureTextFields["settings.token"]
+        XCTAssertTrue(
+            tokenField.waitForExistence(timeout: 5),
+            "Settings token SecureField (settings.token) must exist — windows: \(windowTitles())"
+        )
         tokenField.click()
+        tokenField.typeKey("a", modifierFlags: [.command])
         tokenField.typeText(token)
         // (A surfaced tokenStoreError here is EXPECTED headless.)
 
-        settingsWindow.typeKey("w", modifierFlags: [.command]) // close Settings
-        app.windows.firstMatch.click() // activate the main window
+        app.typeKey("w", modifierFlags: [.command]) // close the Settings window
+        app.activate() // focus the main window — no stray canvas click
 
         // The graph's fetch ran while disconnected (Settings-open retry
         // covers it): drive the Retry that the failure state surfaces.
@@ -158,6 +183,89 @@ final class AglogUITests: XCTestCase {
         if retry.waitForExistence(timeout: 5) {
             retry.click()
         }
+    }
+
+    /// Open the Settings window: ⌘, first (the Settings scene's own
+    /// shortcut), the App menu's exact "Settings…" (U+2026) as the fallback.
+    private func openSettings() throws {
+        app.activate() // synthesized events need the app frontmost
+        app.typeKey(",", modifierFlags: [.command])
+        if app.textFields["settings.baseURL"].waitForExistence(timeout: 5) { return }
+
+        // Fallback: the App menu, opened VERIFIED — see the menu-navigation
+        // conventions below.
+        let appMenu = try openMenuBarMenu(titled: "Aglog")
+        let settingsItem = appMenu.menuItems["Settings…"] // U+2026, never "..."
+        XCTAssertTrue(
+            settingsItem.waitForExistence(timeout: 5),
+            "the App menu's Settings item must exist — actual App-menu items: \(menuItemLabels(of: appMenu))"
+        )
+        settingsItem.click()
+    }
+
+    // MARK: - Menu navigation (macOS 26 conventions)
+    //
+    // WHAT WE RELY ON (documented for the record):
+    // • `app.menuBars.menuBarItems[title]` resolves an app menu by its
+    //   menu-bar title — "Aglog" (the product name), "File", "View" (the
+    //   standard menus the app's Commands extend).
+    // • A menu's items appear in the accessibility tree ONLY while the
+    //   menu is OPEN. A synthesized click() on the menu bar item usually
+    //   opens it — but not always on macOS 26 (the 9/9 failure's single
+    //   point). So the open is VERIFIED (some item of the menu resolves)
+    //   and the click RETRIED before failing.
+    // • Menu-item titles use the ELLIPSIS CHARACTER (U+2026): "Settings…",
+    //   "Export Workstream…". `label CONTAINS` predicates are
+    //   ellipsis-proof; exact subscripts must use "…".
+    // • SwiftUI .accessibilityIdentifier on a Commands Button does not
+    //   reliably surface on the rendered NSMenuItem — match titles.
+
+    /// Opens the app's menu bar menu `title`, VERIFYING it actually opened.
+    /// Failure messages are self-localizing: they dump the visible menu bar
+    /// titles, then (if it opened) the menu's item labels.
+    private func openMenuBarMenu(
+        titled title: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> XCUIElement {
+        app.activate() // synthesized menu-bar clicks need the app frontmost
+        let menuBarItem = app.menuBars.menuBarItems[title]
+        XCTAssertTrue(
+            menuBarItem.waitForExistence(timeout: 10),
+            "menu bar item '\(title)' must exist — visible menu bar: \(menuBarTitles())",
+            file: file, line: line
+        )
+        for _ in 0..<3 {
+            menuBarItem.click()
+            // Verified open, never assumed: while the menu is open its
+            // items resolve; a menu that never opened stays empty.
+            if menuBarItem.menuItems.firstMatch.waitForExistence(timeout: 2) {
+                return menuBarItem
+            }
+        }
+        XCTFail(
+            "menu '\(title)' did not open after 3 verified clicks (the macOS 26 "
+                + "menu-tracking race that killed the first GUI run) — visible menu bar: \(menuBarTitles())",
+            file: file, line: line
+        )
+        struct MenuDidNotOpen: Error { let title: String }
+        throw MenuDidNotOpen(title: title)
+    }
+
+    /// The labels of the app's menu bar items (diagnostics only).
+    private func menuBarTitles() -> [String] {
+        app.menuBars.menuBarItems.allElementsBoundByIndex.map { $0.label }
+    }
+
+    /// The labels of an open menu's items (diagnostics only — empty for a
+    /// menu that never opened).
+    private func menuItemLabels(of menu: XCUIElement) -> [String] {
+        menu.menuItems.allElementsBoundByIndex.map { $0.label }
+    }
+
+    /// The titles of the app's windows (diagnostics only).
+    private func windowTitles() -> [String] {
+        app.windows.allElementsBoundByIndex.map { $0.title }
     }
 
     // MARK: - Toolbar geometry gates (b, c, d)
@@ -384,11 +492,13 @@ final class AglogUITests: XCTestCase {
         if !docked.exists { toggle.click() }
         XCTAssertTrue(docked.waitForExistence(timeout: 10))
 
-        let viewMenu = app.menuBars.menuBarItems["View"]
-        XCTAssertTrue(viewMenu.waitForExistence(timeout: 5), "View menu must exist")
-        viewMenu.click()
+        let viewMenu = try openMenuBarMenu(titled: "View")
+        // Exact declared title (AglogCommands.swift — this one has no ellipsis).
         let panelItem = viewMenu.menuItems["Show Inspector as Panel"]
-        XCTAssertTrue(panelItem.waitForExistence(timeout: 5), "the View menu panel item must exist")
+        XCTAssertTrue(
+            panelItem.waitForExistence(timeout: 5),
+            "the View menu panel item must exist — actual View-menu items: \(menuItemLabels(of: viewMenu))"
+        )
         panelItem.click()
 
         let panel = app.descendants(matching: .any)["inspector.popout"]
@@ -516,16 +626,20 @@ final class AglogUITests: XCTestCase {
         try connectViaSettings(token: token)
 
         // No project selected yet → the menu item is visible but disabled.
-        let fileMenu = app.menuBars.menuBarItems["File"]
-        XCTAssertTrue(fileMenu.waitForExistence(timeout: 10), "File menu must exist")
-        fileMenu.click()
-        let exportItem = fileMenu.menuItems
-            .matching(NSPredicate(format: "label CONTAINS 'Export Workstream'"))
-            .firstMatch
-        XCTAssertTrue(exportItem.waitForExistence(timeout: 5), "Export Workstream… must exist in the File menu")
+        var fileMenu = try openMenuBarMenu(titled: "File")
+        // The app declares "Export Workstream…" (U+2026); the CONTAINS
+        // predicate is ellipsis-proof.
+        var exportItem = fileMenu.menuItems
+            .matching(NSPredicate(format: "label CONTAINS 'Export Workstream'")).firstMatch
+        XCTAssertTrue(
+            exportItem.waitForExistence(timeout: 5),
+            "Export Workstream… must exist in the File menu — actual File-menu items: \(menuItemLabels(of: fileMenu))"
+        )
         XCTAssertFalse(exportItem.isEnabled, "with no project selected the export must disable honestly")
-        // Close the menu without activating anything.
-        app.windows.firstMatch.click()
+        // Close the menu without activating anything: click the main
+        // window's TITLE BAR — a center click would land on the graph
+        // canvas and can pop the quick-look popover.
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).click()
 
         // Select a project → the same item enables.
         let firstProject = app.descendants(matching: .any)
@@ -534,8 +648,13 @@ final class AglogUITests: XCTestCase {
         XCTAssertTrue(firstProject.waitForExistence(timeout: 15))
         firstProject.click()
 
-        fileMenu.click()
-        XCTAssertTrue(exportItem.waitForExistence(timeout: 5))
+        fileMenu = try openMenuBarMenu(titled: "File")
+        exportItem = fileMenu.menuItems
+            .matching(NSPredicate(format: "label CONTAINS 'Export Workstream'")).firstMatch
+        XCTAssertTrue(
+            exportItem.waitForExistence(timeout: 5),
+            "Export Workstream… must exist in the File menu after selecting a project — actual items: \(menuItemLabels(of: fileMenu))"
+        )
         XCTAssertTrue(exportItem.isEnabled, "with a project selected the export must enable")
     }
 
