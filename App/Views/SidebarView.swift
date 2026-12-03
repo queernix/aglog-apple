@@ -142,10 +142,20 @@ private struct AvailabilityNotice: View {
         .buttonStyle(.plain)
         .help(reason)
         .popover(isPresented: $showingReason) {
+            // FIXED width, never `maxWidth` alone: a macOS popover sizes
+            // itself to its content's IDEAL size, and Text's ideal width is
+            // ONE LINE — a `maxWidth`-only frame never engages the wrap, so
+            // the popover laid out at the single-line ideal and the message
+            // truncated with "…" (user-reported 2026-12-03). A fixed 240pt
+            // column (the sentence-length popover guidance is 220–260pt)
+            // makes the wrap deterministic and lets the popover compute the
+            // wrapped height. `textSelection` keeps the notice copyable
+            // (the error-surface copyable rule). The reason string itself
+            // is `ViewAvailability`'s, rendered verbatim — never shortened.
             Text(reason)
+                .textSelection(.enabled)
                 .padding(12)
-                .frame(maxWidth: 240, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 240, alignment: .leading)
         }
         .accessibilityLabel("\(destination.title) unavailable — \(reason)")
         .accessibilityIdentifier("sidebar.notice.\(destination.rawValue)")

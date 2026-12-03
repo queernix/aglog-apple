@@ -94,6 +94,52 @@ struct ViewAvailabilityTests {
         #expect(availability == .allAvailable)
     }
 
+    // MARK: - Notice copy pinned VERBATIM (the truncation regression gate)
+
+    /// Every surface that shows a notice (the `.help` tooltip, the click
+    /// popover, the accessibility label) renders `ViewAvailability`'s
+    /// reason string VERBATIM — the sidebar never shortens it. This pins
+    /// the FULL expected text per state so no copy change (or accidental
+    /// truncation before display) can land silently; the truncation the
+    /// user reported (2026-12-03) was layout-side, and this keeps the
+    /// string side honest.
+    @Test func noticeMessagesAreTheFullExpectedStringsForEveryState() {
+        // All Projects (no dataset selected): both reasons guide to the
+        // Dataset menu, naming what each view shows.
+        let allProjects = ViewAvailability.compute(
+            hasSelectedProject: false,
+            timelineActivityCount: nil,
+            knowledgeEntryCount: nil
+        )
+        #expect(
+            allProjects.timeline
+                == .unavailable(
+                    reason: "The timeline shows one project's sessions — choose a project from the Dataset menu."
+                )
+        )
+        #expect(
+            allProjects.knowledge
+                == .unavailable(
+                    reason: "Knowledge entries come from a project's sessions — choose a project from the Dataset menu."
+                )
+        )
+
+        // A fetched project with no data: the honest per-view reasons.
+        let emptyProject = ViewAvailability.compute(
+            hasSelectedProject: true,
+            timelineActivityCount: 0,
+            knowledgeEntryCount: 0
+        )
+        #expect(
+            emptyProject.timeline
+                == .unavailable(reason: "No activities in this project in the current time window.")
+        )
+        #expect(
+            emptyProject.knowledge
+                == .unavailable(reason: "No knowledge entries in this project.")
+        )
+    }
+
     // MARK: - Status plumbing
 
     @Test func statusLookupCoversEveryDestination() {
