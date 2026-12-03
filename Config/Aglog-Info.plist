@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	Aglog app Info.plist (the M1-era pbxproj scaffold previously relied on
+	GENERATE_INFOPLIST_FILE + INFOPLIST_KEY_* only; the app now needs real
+	Info.plist content so ATS can be configured — the build setting path
+	has no INFOPLIST_KEY for NSAppTransportSecurity).
+
+	NSAppTransportSecurity / NSAllowsLocalNetworking: the app talks to the
+	aglog Desktop API at http://127.0.0.1:8787 (cleartext HTTP, loopback).
+	ATS blocks loopback cleartext unless the documented local-networking
+	exemption is declared (round-two xcresult: "App Transport Security has
+	blocked a cleartext HTTP connection to 127.0.0.x" — the app had been
+	riding on ATS luck). NSAllowsLocalNetworking is the SCOPED exemption:
+	local network resources are allowed, the app's remote-HTTPS posture is
+	unchanged — NOT the NSAllowsArbitraryLoads sledgehammer.
+
+	The remaining keys mirror the scaffold's INFOPLIST_KEY_* settings;
+	GENERATE_INFOPLIST_FILE stays YES, so Xcode merges those settings over
+	this file. Build-setting variables keep the file in sync with the
+	target settings ($(EXECUTABLE_NAME), $(PRODUCT_BUNDLE_IDENTIFIER), …).
+	-->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Aglog</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSHumanReadableCopyright</key>
+	<string></string>
+</dict>
+</plist>

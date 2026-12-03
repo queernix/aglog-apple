@@ -20,7 +20,8 @@ import XCTest
 /// (d) SEARCH POSITION — the search field is the trailing-most toolbar item
 ///     (its frame.maxX is the largest).
 /// (e) PAN REPRO — synthesized slow vs fast drags of the same displacement:
-///     the trace (`~/Library/Logs/aglog-trace.log`) must show the applied pan
+///     the trace (this run's `-trace-path` temp file — ONE deterministic
+///     path shared with the app-under-test) must show the applied pan
 ///     equal to the pointer displacement in BOTH cases (velocity-independent,
 ///     mouse-anchored, absolute).
 /// (f) M2.10 TOOLBAR SHIFTS WITH THE INSPECTOR (the binding spec: "when you
@@ -49,6 +50,17 @@ final class AglogUITests: XCTestCase {
     /// The server process THIS test spawned (a running instance is reused,
     /// never owned or torn down by the test).
     private var spawnedServer: Process?
+    /// The per-test trace file. The tests read the app-under-test's trace
+    /// through ONE deterministic path: setUp creates a temp file, every
+    /// launch passes it via `-trace-path` (AglogTrace honors it — the
+    /// standard XCUI launch-argument pattern), and AglogTrace.logPath
+    /// resolves to it in the app process. Round two convicted the default:
+    /// the RUNNER resolved its own sandboxed container default
+    /// (`~/Library/Containers/…uitests.xctrunner/Data/Library/Logs/…`) while
+    /// the unsandboxed app-under-test wrote `~/Library/Logs/aglog-trace.log`
+    /// — two different files, so every trace-reading gate read a file the
+    /// app never wrote to.
+    private var tracePath: String!
 
     // MARK: - Server lifecycle (the graph gates need live data)
 
@@ -96,6 +108,13 @@ final class AglogUITests: XCTestCase {
         continueAfterFailure = false
         try? ensureServerRunning()
         app = XCUIApplication()
+        // ONE deterministic trace path per test (see tracePath's note): the
+        // app-under-test and the assertions below read/write the same file,
+        // isolated from the shared user-level log AND from other tests.
+        tracePath = NSTemporaryDirectory()
+            + "aglog-trace-uitest-\(UUID().uuidString.prefix(8)).log"
+        FileManager.default.createFile(atPath: tracePath, contents: nil)
+        app.launchArguments = ["-trace-path", tracePath]
     }
 
     override func tearDown() {
@@ -104,6 +123,7 @@ final class AglogUITests: XCTestCase {
             process.terminate()
             spawnedServer = nil
         }
+        try? FileManager.default.removeItem(atPath: tracePath) // the per-test trace
     }
 
     // MARK: - Launch + connect + populate (gate a)
@@ -328,9 +348,13 @@ final class AglogUITests: XCTestCase {
         }
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
-        // USER-CATCH gate (2026-12-02): the section-claim item (the pop-out
-        // escalation) is PRESENT in the open state — the closed-state main
-        // toolbar has no pop-out item (asserted by the toggle gate (f) test).
+        // USER-CATCH gate (2026-12-02, refined 2026-12-03): the section
+        // claim item (the pop-out escalation) is PRESENT and visible in
+        // the OPEN state — and the closed state exposes NO pop-out item
+        // to the accessibility tree (opacity 0 + accessibilityHidden;
+        // asserted per state by the toggle gate (f) test, which also
+        // verifies the frame probe keeps tracing in BOTH states — the
+        // structure that claims the section never flips).
         let popout = app.buttons["inspector.toolbar.popout"]
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
@@ -704,6 +728,26 @@ final class AglogUITests: XCTestCase {
     /// DISABLES honestly with no project selected (visible-but-greyed, never
     /// vanishing), enabling once a project is active.
     ///
+    /// ROUND-TWO AX FINDING (macOS 26): the File menu OPENED (7 items — the
+    /// verified-open helper worked) but every item's accessibility title
+    /// surfaced as an EMPTY string: `menuItemLabels` reported
+    /// ["", "", "", "", "", "", ""]. Titles are still TRIED first (they are
+    /// the strongest identification — they pin the DECLARED item, not just
+    /// an item that behaves like it): the label CONTAINS predicate, the
+    /// identifier the app declares on the Button, and staticTexts inside
+    /// the menu. When none of those surface, the test identifies the export
+    /// STRUCTURALLY — by the enabled-state DIFFERENTIAL — WITHOUT weakening
+    /// the gate: the item must be present, DISABLED with no project
+    /// selected, and ENABLED after one is selected. AglogApp.swift gates
+    /// exactly ONE File-menu item on project selection — Export Workstream…
+    /// (`.disabled(!library.hasSelectedProject)`) — while the Dataset
+    /// submenu gates on `library.projects.isEmpty`, which is already
+    /// enabled here (the server has projects), so "the item that flips
+    /// disabled→enabled across project selection" identifies the export
+    /// deterministically, independent of titles AND of item order. Every
+    /// failure message dumps the full per-index AX table so the next run's
+    /// paste localizes any surprise in one go.
+    ///
     /// NSSavePanel automation is deliberately NOT attempted here: the panel
     /// runs its own modal session (system service process) and XCUI drives it
     /// unreliably — the byte-verbatim export flow is covered by the unit
@@ -716,34 +760,99 @@ final class AglogUITests: XCTestCase {
         app.launch()
         try connectViaSettings(token: token)
 
-        // No project selected yet → the menu item is visible but disabled.
+        // PHASE 1 — no project selected yet: the export must be present and
+        // DISABLED. Titled lookup first; the structural fallback snapshots
+        // every item's enabled state for the phase-2 differential.
         var fileMenu = try openMenuBarMenu(titled: "File")
-        // The app declares "Export Workstream…" (U+2026); the CONTAINS
-        // predicate is ellipsis-proof.
-        var exportItem = fileMenu.menuItems
-            .matching(NSPredicate(format: "label CONTAINS 'Export Workstream'")).firstMatch
-        XCTAssertTrue(
-            exportItem.waitForExistence(timeout: 5),
-            "Export Workstream… must exist in the File menu — actual File-menu items: \(menuItemLabels(of: fileMenu))"
-        )
-        XCTAssertFalse(exportItem.isEnabled, "with no project selected the export must disable honestly")
+        let exportItem = exportWorkstreamItemTitled(in: fileMenu)
+        var beforeEnabled: [Int: Bool] = [:]
+        if let titled = exportItem {
+            XCTAssertFalse(
+                titled.isEnabled,
+                "with no project selected the export must disable honestly — items: \(fileMenuItemAXDump(fileMenu))"
+            )
+        } else {
+            // Titles do not surface (the macOS 26 empty-title finding) —
+            // record the structural before-state.
+            beforeEnabled = fileMenuItemEnabledStates(of: fileMenu)
+            XCTAssertTrue(
+                !beforeEnabled.isEmpty,
+                "the open File menu must expose items — AX: \(fileMenuItemAXDump(fileMenu))"
+            )
+        }
         // Close the menu without activating anything: click the main
         // window's TITLE BAR — a center click would land on the graph
         // canvas and can pop the quick-look popover.
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).click()
 
-        // Select a project via the toolbar Dataset dropdown (M2.11 IA) →
-        // the same item enables.
+        // PHASE 2 — select a project via the toolbar Dataset dropdown
+        // (M2.11 IA) → the same item must ENABLE.
         try selectFirstProjectViaDatasetMenu()
 
         fileMenu = try openMenuBarMenu(titled: "File")
-        exportItem = fileMenu.menuItems
+        if let titled = exportWorkstreamItemTitled(in: fileMenu) {
+            XCTAssertTrue(
+                titled.isEnabled,
+                "with a project selected the export must enable — items: \(fileMenuItemAXDump(fileMenu))"
+            )
+        } else {
+            let afterEnabled = fileMenuItemEnabledStates(of: fileMenu)
+            let flipped = afterEnabled.keys
+                .filter { afterEnabled[$0] == true && beforeEnabled[$0] == false }
+                .sorted()
+            XCTAssertTrue(
+                flipped.count == 1,
+                "with titles unsurfaced, EXACTLY ONE File-menu item must flip disabled→enabled on "
+                    + "project selection (the export — the only item gated on hasSelectedProject); "
+                    + "flipped indices: \(flipped). before: \(beforeEnabled.sorted { $0.key < $1.key }), "
+                    + "after: \(afterEnabled.sorted { $0.key < $1.key }), "
+                    + "AX: \(fileMenuItemAXDump(fileMenu))"
+            )
+            // And the gate's other half, re-verified structurally: the same
+            // item was disabled before the selection (implied by the flip
+            // assert above — the flipped set is items that WERE disabled).
+        }
+    }
+
+    /// The File menu's Export Workstream… item BY TITLE — the strongest
+    /// identification when macOS 26 surfaces titles. Three strategies, in
+    /// order: the item's own label (CONTAINS, ellipsis-proof — the app
+    /// declares "Export Workstream…" with U+2026), the accessibility
+    /// identifier the app declares on the menu Button (known-unreliable on
+    /// rendered NSMenuItems — the menu-navigation conventions note — but
+    /// cheap to try), and staticTexts inside the open menu (the title may
+    /// surface on an inner text element). `nil` = titles genuinely do not
+    /// surface this run → the caller falls back to the structural gate.
+    private func exportWorkstreamItemTitled(in menu: XCUIElement) -> XCUIElement? {
+        let byLabel = menu.menuItems
             .matching(NSPredicate(format: "label CONTAINS 'Export Workstream'")).firstMatch
-        XCTAssertTrue(
-            exportItem.waitForExistence(timeout: 5),
-            "Export Workstream… must exist in the File menu after selecting a project — actual items: \(menuItemLabels(of: fileMenu))"
-        )
-        XCTAssertTrue(exportItem.isEnabled, "with a project selected the export must enable")
+        if byLabel.waitForExistence(timeout: 2) { return byLabel }
+        let byIdentifier = menu.descendants(matching: .any)
+            .matching(identifier: "menu.exportWorkstream").firstMatch
+        if byIdentifier.waitForExistence(timeout: 1) { return byIdentifier }
+        let byStaticText = menu.staticTexts
+            .matching(NSPredicate(format: "label CONTAINS 'Export Workstream'")).firstMatch
+        if byStaticText.waitForExistence(timeout: 1) { return byStaticText }
+        return nil
+    }
+
+    /// The open menu's items' enabled states BY INDEX — the structural
+    /// fallback's raw material (titles surface as "" on macOS 26, but the
+    /// enabled state does surface).
+    private func fileMenuItemEnabledStates(of menu: XCUIElement) -> [Int: Bool] {
+        var states: [Int: Bool] = [:]
+        for (index, item) in menu.menuItems.allElementsBoundByIndex.enumerated() {
+            states[index] = item.isEnabled
+        }
+        return states
+    }
+
+    /// The open menu's items as a per-index AX table (diagnostics — the
+    /// self-localizing half of every File-menu failure message).
+    private func fileMenuItemAXDump(_ menu: XCUIElement) -> [String] {
+        menu.menuItems.allElementsBoundByIndex.enumerated().map { index, item in
+            "[\(index)] label=\"\(item.label)\" id=\(item.identifier) value=\(item.value ?? "?") enabled=\(item.isEnabled)"
+        }
     }
 
     // MARK: - M2.10: the toolbar narrows WITH the inspector (gate f)
@@ -778,15 +887,17 @@ final class AglogUITests: XCTestCase {
         if !inspector.exists { toggle.click() }
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
-        // FALSIFICATION-STATE gate (2026-12-02 experiment): the pop-out
-        // item is declared UNCONDITIONALLY, so it must be PRESENT in BOTH
-        // states — here (open), after the close below, and after the
-        // reopen. It is the item that claims the inspector's toolbar
-        // section; with it permanently declared the section is permanently
-        // claimed and nothing structurally flips on toggle (the
-        // hypothesis under test). If the hypothesis holds and a
-        // follow-up pass re-hides the closed-state affordance, this gate
-        // gets its d91cd95 absence assertion back.
+        // VISIBILITY-WITHOUT-STRUCTURE gate (2026-12-03 follow-up to the
+        // falsification experiment): the item is declared UNCONDITIONALLY
+        // (the section stays claimed in BOTH states — the falsification's
+        // both-directions win), and the closed state is now INVISIBLE BY
+        // RENDERING: opacity 0 + allowsHitTesting(false) +
+        // accessibilityHidden + disabled. So the AX tree sees the pop-out
+        // item ONLY while the inspector is presented — the d91cd95 absence
+        // form returns, asserted here per state, while the TRACE keeps
+        // `inspector.toolbar.popout` frame events in BOTH states (the
+        // frame probe is opacity-independent — structure alive, rendering
+        // state-driven; the user's grep confirms both halves).
         let popout = app.buttons["inspector.toolbar.popout"]
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
@@ -812,25 +923,32 @@ final class AglogUITests: XCTestCase {
         let beforeClose = currentTraceSequence()
         toggle.click()
         XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
-        // FALSIFICATION STATE (2026-12-02 experiment): the item is now
-        // unconditional, so it must SURVIVE the close — the section stays
-        // claimed with the panel dismissed. The d91cd95 absence assertion
-        // returns if the hypothesis holds and a follow-up pass re-hides
-        // the closed-state affordance.
+        // VISIBILITY-WITHOUT-STRUCTURE gate, closed half: the pop-out
+        // item is STILL DECLARED (the section stays claimed — the
+        // falsification's both-directions win is untouched), but its
+        // closed-state rendering is opacity 0 + accessibilityHidden, so
+        // the AX tree must NOT see it — the restored d91cd95 absence
+        // form, delivered without a structural flip. (The frame probe
+        // keeps tracing `inspector.toolbar.popout` in this state; only
+        // the ACCESSIBILITY visibility is asserted absent here.)
         XCTAssertTrue(
-            popout.waitForExistence(timeout: 10),
-            "falsification state: the unconditional pop-out item must remain in the closed-state toolbar"
+            popout.waitForNonExistence(timeout: 5),
+            "the closed-state toolbar must not expose the pop-out item "
+                + "(opacity 0 + accessibilityHidden — the d91cd95 preference, structure intact)"
         )
         try waitForTraceSettle()
         try assertToolbarSlide(since: beforeClose, direction: .right)
 
-        // REOPEN: the panel returns — the items slide LEFT by ~270.
+        // REOPEN: the panel returns — the items slide LEFT by ~270, and
+        // the pop-out item becomes visible again WITH the presented
+        // inspector (the rendering treatment is state-driven, not
+        // structural — no remount, the item was there all along).
         let beforeOpen = currentTraceSequence()
         toggle.click()
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present again")
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
-            "the pop-out item must return with the reopened inspector"
+            "the pop-out item must be visible again with the reopened inspector"
         )
         try waitForTraceSettle()
         try assertToolbarSlide(since: beforeOpen, direction: .left)
@@ -889,9 +1007,10 @@ final class AglogUITests: XCTestCase {
 
     // MARK: - Trace plumbing
 
+    /// This test's trace file — the SAME file the app-under-test writes
+    /// (setUp passed it via `-trace-path`); not the shared user-level log.
     private var traceURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/aglog-trace.log")
+        URL(fileURLWithPath: tracePath)
     }
 
     /// Highest seq in the trace right now (drags after this are ours).
@@ -967,11 +1086,11 @@ final class AglogUITests: XCTestCase {
         )
     }
 
-    /// The LAST `ev=frame id=<id>` rect in the evidence trace, polling until
+    /// The LAST `ev=frame id=<id>` rect in this run's trace, polling until
     /// it appears (the popover content's onAppear writes it as the popover
-    /// materializes). Reverse-searched rather than seq-filtered: the app's
-    /// per-process seq RESTARTS at launch, so against the shared
-    /// append-only log the newest lines are simply the last ones.
+    /// materializes). Reverse-searched rather than seq-filtered: the trace
+    /// is this test's OWN file (the `-trace-path` launch argument), so the
+    /// newest lines are simply the last ones.
     private func pollLastTracedFrame(id: String, timeout: TimeInterval = 5) throws -> CGRect {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

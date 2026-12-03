@@ -948,58 +948,75 @@ final class GraphModel {
         let linksForArrangement = aggregatedLinks
         let method = distributionMethod
         let crossingRadius = GraphViewport.baseNodeRadius
-        let result = await Task.detached(priority: .userInitiated) {
-            // Deterministic pure math: same inputs ⇒ same output; the
-            // arrangement runs in the same detached task (Sendable values).
-            let computed = layout.compute()
-            guard let classes else {
-                // Ungrouped: the plain force layout — no distribution in play.
-                return (
-                    positions: computed.positions,
-                    converged: computed.converged,
-                    iterationsRun: computed.iterationsRun,
-                    appliedMethod: nil as DistributionMethod?
-                )
-            }
-            switch method {
-            case .forceOnly:
-                // The raw force output, cover-scaled by the fill transform —
-                // the documented pre-particle-cloud behavior.
-                return (
-                    positions: computed.positions,
-                    converged: computed.converged,
-                    iterationsRun: computed.iterationsRun,
-                    appliedMethod: DistributionMethod.forceOnly
-                )
-            case .strictBands:
-                let arranged = GroupedArrangement.arrange(
-                    positions: computed.positions,
-                    classes: classes,
-                    links: linksForArrangement,
-                    seed: 0
-                )
-                return (arranged, computed.converged, computed.iterationsRun, DistributionMethod.strictBands)
-            case .auto:
-                // The heuristic: both candidates measured with the gate's
-                // own metric, lower wins; the resolution is auditable via
-                // `appliedDistributionMethod` → the trace's `pick=` field.
-                let (resolvedMethod, arranged) = GroupedArrangement.autoArrangement(
-                    positions: computed.positions,
-                    classes: classes,
-                    links: linksForArrangement,
-                    nodeRadius: crossingRadius,
-                    seed: 0
-                )
-                return (arranged, computed.converged, computed.iterationsRun, resolvedMethod)
-            }
-        }.value
-        guard generation == fetchGeneration else { return }
+        // STRUCTURED child task (async let), deliberately NOT
+        // `Task.detached(...).value`: an unstructured detached task gets NO
+        // priority escalation, so the UI's await (user-interactive during
+        // event handling) sat blocked on lower-QoS work — the exact shape
+        // of the 8× "priority inversion: user-interactive thread waiting on
+        // a lower-QoS thread" runtime warnings in the round-two xcresult.
+        // A structured child inherits the awaiting task's priority AND the
+        // runtime escalates it while awaited, so UI-awaited layout work is
+        // never queued behind lower-QoS pool jobs. Deterministic pure math
+        // either way: same inputs ⇒ same output (Sendable values only).
+        async let computed = Self.arrangedLayout(
+            layout: layout,
+            classes: classes,
+            links: linksForArrangement,
+            method: method,
+            crossingRadius: crossingRadius
+        )
+        let result = await computed
+        guard generation == fetchGeneration else { return } // superseded by a newer filter change
         layoutPositions = result.positions
         layoutConverged = result.converged
         layoutIterationsRun = result.iterationsRun
         appliedDistributionMethod = result.appliedMethod
         rebuildExplodedPositions()
         layoutEpoch += 1
+    }
+
+    /// The layout + distribution computation `runLayout` runs as a
+    /// structured child: the plain force layout ungrouped, or the grouped
+    /// graph arranged under the M2.11 distribution method (Auto measures
+    /// both candidates with the gate's own metric, lower wins — a pure
+    /// function of the inputs; the resolved method is auditable via
+    /// `appliedDistributionMethod` → the trace's `pick=` field).
+    /// Nonisolated + Sendable-only so it can run off the main actor.
+    private nonisolated static func arrangedLayout(
+        layout: ForceLayout,
+        classes: [String: Int]?,
+        links: [(source: String, target: String)],
+        method: DistributionMethod,
+        crossingRadius: CGFloat
+    ) -> (positions: [String: CGPoint], converged: Bool, iterationsRun: Int, appliedMethod: DistributionMethod?) {
+        let computed = layout.compute()
+        guard let classes else {
+            // Ungrouped: the plain force layout — no distribution in play.
+            return (computed.positions, computed.converged, computed.iterationsRun, nil)
+        }
+        switch method {
+        case .forceOnly:
+            // The raw force output, cover-scaled by the fill transform —
+            // the documented pre-particle-cloud behavior.
+            return (computed.positions, computed.converged, computed.iterationsRun, .forceOnly)
+        case .strictBands:
+            let arranged = GroupedArrangement.arrange(
+                positions: computed.positions,
+                classes: classes,
+                links: links,
+                seed: 0
+            )
+            return (arranged, computed.converged, computed.iterationsRun, .strictBands)
+        case .auto:
+            let (resolvedMethod, arranged) = GroupedArrangement.autoArrangement(
+                positions: computed.positions,
+                classes: classes,
+                links: links,
+                nodeRadius: crossingRadius,
+                seed: 0
+            )
+            return (arranged, computed.converged, computed.iterationsRun, resolvedMethod)
+        }
     }
 
     /// Recompute every exploded group's member ring around the super-node's

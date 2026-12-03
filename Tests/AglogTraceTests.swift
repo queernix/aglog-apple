@@ -6,12 +6,15 @@ import Foundation
 /// lines — the whole point of the instrumentation is that the live user's
 /// ONE reproduction lands everything needed to convict, so the writer itself
 /// gets a mechanical test (the headless stand-in for the GUI-only XCUI run).
-/// Each test uses a per-run unique marker so the shared, append-only log
-/// file never makes assertions order- or history-sensitive.
+/// Each test uses a per-run unique marker AND scopes to this process's
+/// `launch=` id, so the shared, append-only log file never makes assertions
+/// order-, history-, or SIBLING-PROCESS-sensitive (the round-two conviction:
+/// the GUI app-under-test interleaved its own launch auto-fit into a unit
+/// test's marker window).
 @Suite("AglogTrace writer")
 struct AglogTraceTests {
-    /// A written line must carry the stable prefix (seq, timestamp, event)
-    /// and the formatted fields, appended to the shared log file.
+    /// A written line must carry the stable prefix (seq, timestamp, launch id,
+    /// event) and the formatted fields, appended to the shared log file.
     @Test func writtenEventIsParseableAndAppendsToFile() {
         let marker = "trace_selftest_\(UUID().uuidString.prefix(8))"
         AglogTrace.event(marker, "ptr=\(AglogTrace.pt(CGPoint(x: 1.5, y: -2.25)))")
@@ -23,6 +26,9 @@ struct AglogTraceTests {
         for line in ours {
             #expect(line.hasPrefix("aglog seq="), "stable prefix: \(line)")
             #expect(line.contains(" t="), "timestamp field: \(line)")
+            // The per-launch id (2026-12-03 round two): every line carries
+            // THIS process's `launch=` so shared-log readers can scope.
+            #expect(line.contains("launch=\(AglogTrace.launchID) "), "per-launch id field: \(line)")
         }
         #expect(ours.last?.contains("vp=(scale=0.5,pan=(w=10.0,h=-4.0))") == true, "viewport format: \(ours.last ?? "")")
         #expect(ours.first?.contains("ptr=(x=1.5,y=-2.2)") == true, "point format (1 decimal): \(ours.first ?? "")")
@@ -38,8 +44,12 @@ struct AglogTraceTests {
         #expect(wrote == 1, "identical frame re-log must dedupe; wrote \(wrote) lines")
     }
 
+    /// This process's OWN lines only — the log is append-only and shared
+    /// across processes (the GUI app writes the same file); the `launch=`
+    /// id is the per-process scope.
     private static func lines() -> [String] {
         let text = (try? String(contentsOf: URL(fileURLWithPath: AglogTrace.logPath), encoding: .utf8)) ?? ""
         return text.split(separator: "\n").map(String.init)
+            .filter { $0.contains("launch=\(AglogTrace.launchID) ") }
     }
 }

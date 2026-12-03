@@ -15,7 +15,16 @@ import CoreGraphics
 /// ambiguity.
 ///
 /// Line format (stable, whitespace-separated `key=value` fields):
-/// `aglog seq=<n> t=<unix-millis> ev=<event> [src=<source>] key=value …`
+/// `aglog seq=<n> t=<unix-millis> launch=<id> ev=<event> [src=<source>] key=value …`
+///
+/// Every line carries `launch=<id>` — one id per PROCESS LAUNCH
+/// (`AglogTrace.launchID`): the log is shared and append-only across
+/// processes by design (the GUI app and the test host both write it), so a
+/// reader that scopes to its OWN launch id can never be polluted by a
+/// sibling process's lines landing inside its marker window (the
+/// 2026-12-03 round-two conviction: the GUI app-under-test's launch
+/// auto-fit — a legitimate `ev=viewport src=fit` — tripped the unit suite's
+/// cross-process-unaware "no silent fit" window).
 ///
 /// Events:
 /// - `launch`            — bundle identity proof (which binary produced the log)
@@ -69,9 +78,34 @@ import CoreGraphics
 /// The debug-only variant writes; the release variant compiles to no-ops so
 /// call sites need no `#if DEBUG` guards of their own.
 enum AglogTrace {
-    static let logPath = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/aglog-trace.log")
-        .path
+    /// The per-LAUNCH id stamped on every line (`launch=<id>`) — readers
+    /// scope a shared append-only log to exactly their own process's writes
+    /// with it (see the format note above).
+    static let launchID = String(UUID().uuidString.prefix(12))
+
+    /// The trace destination.
+    ///
+    /// Default: the user-visible log (`~/Library/Logs/aglog-trace.log`).
+    /// OVERRIDABLE per launch with `-trace-path <file>` (the standard XCUI
+    /// launch-argument pattern): a UI test creates a temp file, passes it via
+    /// `XCUIApplication.launchArguments`, and the app-under-test and the
+    /// test then read/write ONE deterministic path — closing the round-two
+    /// mismatch where the test host (the `.xctrunner` runner) resolved its
+    /// own sandboxed container default
+    /// (`~/Library/Containers/…aglog.uitests.xctrunner/Data/Library/Logs/…`)
+    /// while the unsandboxed app-under-test wrote the user-level default,
+    /// so the tests read a file the app never wrote to.
+    static let logPath: String = {
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-trace-path"),
+           index + 1 < arguments.count,
+           !arguments[index + 1].hasPrefix("-") {
+            return arguments[index + 1]
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/aglog-trace.log")
+            .path
+    }()
 
     #if DEBUG
     /// All trace state behind one lock (Swift 6: no nonisolated mutable
@@ -85,6 +119,10 @@ enum AglogTrace {
 
         private func openHandle() -> FileHandle? {
             if let handle { return handle }
+            // The parent directory may not exist yet (a UI test's temp path
+            // is normal, but the Logs dir can be missing on a fresh home).
+            let directory = (logPath as NSString).deletingLastPathComponent
+            try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
             // EMPIRICAL (macOS 26 Foundation): `createFile(atPath:contents:)`
             // on an EXISTING file returns true and TRUNCATES it to empty —
             // so it may only ever run when the file is absent, or every new
@@ -112,7 +150,7 @@ enum AglogTrace {
             sequence += 1
             let seq = sequence
             lock.unlock()
-            let line = "aglog seq=\(seq) t=\(Int(Date().timeIntervalSince1970 * 1000)) ev=\(name)"
+            let line = "aglog seq=\(seq) t=\(Int(Date().timeIntervalSince1970 * 1000)) launch=\(AglogTrace.launchID) ev=\(name)"
                 + (fields.isEmpty ? "" : " " + fields.joined(separator: " "))
                 + "\n"
             write(line)
@@ -129,7 +167,7 @@ enum AglogTrace {
             sequence += 1
             let seq = sequence
             lock.unlock()
-            write("aglog seq=\(seq) t=\(Int(Date().timeIntervalSince1970 * 1000)) ev=frame id=\(id) rect=\(Self.rect(frame))\n")
+            write("aglog seq=\(seq) t=\(Int(Date().timeIntervalSince1970 * 1000)) launch=\(AglogTrace.launchID) ev=frame id=\(id) rect=\(Self.rect(frame))\n")
         }
 
         private static func rect(_ r: CGRect) -> String {

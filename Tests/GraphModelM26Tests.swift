@@ -112,7 +112,11 @@ struct GraphModelM26Tests {
 
     private func traceLines() -> [String] {
         let text = (try? String(contentsOf: URL(fileURLWithPath: AglogTrace.logPath), encoding: .utf8)) ?? ""
+        // Launch-scoped (2026-12-03 round two): the shared append-only log is
+        // written by every Aglog process (the GUI app-under-test included);
+        // the `launch=` id on every line makes this read ours alone.
         return text.split(separator: "\n").map(String.init)
+            .filter { $0.contains("launch=\(AglogTrace.launchID) ") }
     }
 
     // MARK: - Semantic grouping (M2.6 enable)

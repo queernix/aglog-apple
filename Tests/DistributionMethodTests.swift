@@ -134,9 +134,17 @@ struct DistributionMethodTests {
         )
     }
 
+    /// THIS PROCESS's trace lines only. The log is append-only and shared
+    /// across processes by design (a GUI app-under-test writes the same
+    /// file); every line carries `launch=<id>` (AglogTrace.launchID), so the
+    /// marker windows below can never be polluted by a sibling process's
+    /// lines — the round-two conviction was exactly that: the GUI
+    /// app-under-test's legitimate launch auto-fit (`ev=viewport src=fit`)
+    /// landed inside the unit test's window and read as a silent fit.
     private func traceLines() -> [String] {
         let text = (try? String(contentsOf: URL(fileURLWithPath: AglogTrace.logPath), encoding: .utf8)) ?? ""
         return text.split(separator: "\n").map(String.init)
+            .filter { $0.contains("launch=\(AglogTrace.launchID) ") }
     }
 
     /// The grouping_epoch lines between two unique trace markers (parallel
@@ -522,11 +530,11 @@ struct DistributionMethodTests {
         AglogTrace.event(endMarker)
 
         let epochs = try scopedEpochLines(startMarker: startMarker, endMarker: endMarker)
-        // NOTE: parallel suites share the append-only log and may interleave
-        // their own grouping_epoch lines inside the marker window — the
-        // FINDS below are exact-shape matches, so an interleaved line can
-        // only stand in for ours if it carries the same field values (the
-        // assertions hold either way); no count is asserted.
+        // Launch-scoped since round two: `traceLines()` filters to THIS
+        // process's `launch=` id, so the window contains only OUR events —
+        // the exact-shape FINDS below additionally tolerate any within-run
+        // reordering (no count is asserted; interleaved suites are no longer
+        // possible by construction).
 
         // The grouping epoch: the default method, the automatic source.
         let groupingLine = try #require(epochs.first {
