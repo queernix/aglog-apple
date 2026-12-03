@@ -944,7 +944,7 @@ final class AglogUITests: XCTestCase {
         let toggle = app.buttons["toolbar.toggleInspector"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 10), "toolbar toggle-inspector button must exist")
         let inspector = app.descendants(matching: .any)["inspector.panel"]
-        if !inspector.exists { toggle.click() }
+        if !inspector.exists { toggle.press(forDuration: 0.3) } // PROBE: held press vs instant click
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
         // VISIBILITY-WITHOUT-STRUCTURE gate (2026-12-03 retest round two:
