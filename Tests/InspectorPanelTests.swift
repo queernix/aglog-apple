@@ -1,6 +1,9 @@
 import Testing
 import Foundation
 import CoreGraphics
+#if canImport(AppKit)
+import AppKit
+#endif
 @testable import Aglog
 
 /// USER-DIRECTED 2026-12-03 ("ensure that the inspector is either a proper
@@ -86,5 +89,94 @@ struct InspectorPanelTests {
         // visible frame is under the floor gets the cap, not the floor —
         // pinned so the extraction reproduces the shipped clamp exactly.
         #expect(InspectorPanel.appliedHeight(natural: 100, visibleHeight: 240) == 240)
+    }
+
+    // MARK: - Close-only stoplights (retest finding: all three buttons shipped)
+
+    /// USER-DIRECTED 2026-12-03 ("It should not have the maximize or
+    /// minimize buttons AT ALL"): the panel is close-only. Pinned against
+    /// a REAL AppKit panel constructed the way the scene constructs its
+    /// backing panel — all three standard buttons materialized — because
+    /// the removal mechanism is button-view-hiding, not style-mask bits
+    /// (the scene's panel already lacks `.miniaturizable` yet the
+    /// minimize button exists, disabled — the user's greyed-out
+    /// observation).
+    @MainActor
+    @Test func closeOnlyPolicyHidesMiniaturizeAndZoomButtons() {
+        #if canImport(AppKit)
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 340, height: 380),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .utilityWindow],
+            backing: .buffered,
+            defer: false
+        )
+        defer { panel.close() }
+
+        let token = InspectorPanelStoplights.makeCloseOnly(panel)
+        #expect(token == "close-only", "the panel_config trace carries buttons=close-only")
+
+        let miniaturize = panel.standardWindowButton(.miniaturizeButton)
+        #expect(miniaturize == nil || miniaturize!.isHidden,
+                "the minimize button must be GONE (hidden), not greyed")
+        let zoom = panel.standardWindowButton(.zoomButton)
+        #expect(zoom == nil || zoom!.isHidden,
+                "the maximize/zoom button must be GONE (hidden)")
+        let close = panel.standardWindowButton(.closeButton)
+        #expect(close?.isHidden == false,
+                "the close button stays — the panel is close-ONLY, not buttonless")
+        // Idempotent (the probe can re-mount in the same window).
+        _ = InspectorPanelStoplights.makeCloseOnly(panel)
+        #expect(panel.standardWindowButton(.zoomButton)?.isHidden ?? true)
+        #endif
+    }
+
+    // MARK: - Content-fit geometry (the too-short panel, corrected from layout)
+
+    @Test func fittedFrameGrowsTheWindowToTheFullDocumentHeight() {
+        // The too-short case the user reported: a panel that opened at
+        // ~320 (the placement measured the transient empty/loading state)
+        // with a ~1009pt populated Form — the fit GROWS the window to
+        // show ALL sections. Growing past the screen's bottom slides
+        // the TOP up (never past the visible frame's top).
+        let visible = CGRect(x: 0, y: 0, width: 1512, height: 1200)
+        let current = CGRect(x: 100, y: 700, width: 340, height: 300)   // top = 1000
+        let fitted = InspectorPanel.fittedFrame(current: current, chrome: 28, natural: 1009, visible: visible)
+        #expect(fitted.width == 340, "the fit never touches the designed width")
+        #expect(fitted.height == 1037, "the full document height + chrome (1009 + 28)")
+        #expect(fitted.maxY == 1037, "the top slides up to fit (bottom clamps at the visible frame)")
+        #expect(fitted.minY == visible.minY, "grown exactly to the bottom of the visible frame")
+    }
+
+    @Test func fittedFramePreservesTheTopEdgeWhenGrowingKeepsItOnScreen() {
+        // Growth that fits below the current top: the top edge stays
+        // exactly where the system placed it (or the user left it).
+        let visible = CGRect(x: 0, y: 0, width: 1512, height: 2000)
+        let current = CGRect(x: 100, y: 1100, width: 340, height: 300)   // top = 1400
+        let fitted = InspectorPanel.fittedFrame(current: current, chrome: 28, natural: 1000, visible: visible)
+        #expect(fitted.maxY == 1400, "top preserved")
+        #expect(fitted.height == 1028)
+        #expect(fitted.minY == 372)
+    }
+
+    @Test func fittedFrameCapsAtTheVisibleFrame() {
+        // A pathological document can't push the window past the screen's
+        // visible frame — the same cap as the placement (the cap wins
+        // over chrome overflow; the window stays fully on screen).
+        let visible = CGRect(x: 0, y: 0, width: 1512, height: 900)
+        let current = CGRect(x: 100, y: 600, width: 340, height: 300)   // top = 900
+        let fitted = InspectorPanel.fittedFrame(current: current, chrome: 28, natural: 5000, visible: visible)
+        #expect(fitted.maxY == visible.maxY)
+        #expect(fitted.minY == visible.minY)
+        #expect(fitted.height == visible.height, "capped at the visible frame exactly")
+    }
+
+    @Test func fittedFrameFloorsAtContentMinHeight() {
+        // A degenerate short measurement can't collapse the window under
+        // the content's own minHeight — the same floor as the placement.
+        let visible = CGRect(x: 0, y: 0, width: 1512, height: 1200)
+        let current = CGRect(x: 100, y: 500, width: 340, height: 350)   // top = 850
+        let fitted = InspectorPanel.fittedFrame(current: current, chrome: 28, natural: 40, visible: visible)
+        #expect(fitted.height == 348, "the fit floors at the content's minHeight (320 + 28)")
+        #expect(fitted.maxY == 850, "top preserved")
     }
 }

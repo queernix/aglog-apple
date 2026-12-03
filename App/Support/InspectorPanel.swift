@@ -71,4 +71,28 @@ enum InspectorPanel {
     static func appliedHeight(natural: CGFloat, visibleHeight: CGFloat) -> CGFloat {
         min(max(natural > 0 ? natural : fallbackHeight, minHeight), visibleHeight)
     }
+
+    /// The post-layout content-fit geometry — the frame the panel window
+    /// is GROWN to once its populated Form has actually laid out (the
+    /// `InspectorPanelWindowConfigurator` corrector for the retest
+    /// finding "still opens too short"; see there for why the scene's
+    /// `defaultWindowPlacement` measurement alone can't guarantee it).
+    /// Pure geometry, pinned by test:
+    ///   • the content height is the SAME clamp as the placement
+    ///     (`appliedHeight`: floor `minHeight`, cap the visible frame);
+    ///   • the TOP EDGE is preserved when growing keeps the window
+    ///     fully on screen, and otherwise the top slides up (never
+    ///     past the visible frame's top) so the full height fits;
+    ///   • the bottom edge never leaves the visible frame.
+    static func fittedFrame(current: CGRect, chrome: CGFloat, natural: CGFloat, visible: CGRect) -> CGRect {
+        let desiredHeight = appliedHeight(natural: natural, visibleHeight: visible.height) + chrome
+        var top = min(current.maxY, visible.maxY)
+        if top - desiredHeight < visible.minY {
+            // Keeping the current top would push the bottom off screen —
+            // slide the top up instead (capped at the visible frame's top).
+            top = min(visible.minY + desiredHeight, visible.maxY)
+        }
+        let bottom = max(top - desiredHeight, visible.minY)
+        return CGRect(x: current.minX, y: bottom, width: current.width, height: top - bottom)
+    }
 }

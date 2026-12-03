@@ -85,9 +85,18 @@ struct AglogApp: App {
         // SwiftUI") — Apple's scene type for exactly this surface
         // ("tool palettes or inspector windows"). Its documented defaults
         // ARE the HIG Panels contract, zero AppKit restyling needed:
-        //   • NOT MINIMIZABLE ("They are not minimizable by default" — the
-        //     HIG: "avoid making a panel's minimize button available";
-        //     the yellow stoplight is gone, close remains).
+        //   • NOT MINIMIZABLE (the HIG: "avoid making a panel's minimize
+        //     button available") — RETEST FINDING 2026-12-03: the scene's
+        //     "not minimizable by default" means the minimize button is
+        //     PRESENT BUT DISABLED (greyed), not absent, and the zoom
+        //     button is fully enabled (the panel is resizable). The
+        //     panel is CLOSE-ONLY, USER-DIRECTED ("It should not have
+        //     the maximize or minimize buttons AT ALL"):
+        //     `InspectorPanelStoplights` hides BOTH via the documented
+        //     NSWindow.standardWindowButton(_:)-returns-the-button-view
+        //     mechanism (style-mask bits do not remove already-
+        //     materialized buttons); the state is traced in
+        //     `panel_config` (buttons=close-only).
         //   • NONACTIVATING ("They only become focused when explicitly
         //     needed" — NSPanel becomesKeyOnlyIfNeeded semantics: clicking
         //     the panel's content does not steal key focus from the main
@@ -136,6 +145,22 @@ struct AglogApp: App {
         // appears. People can later resize and move the window," and state
         // restoration still restores the user's last size — the
         // "still user-resizable after" requirement is native behavior.
+        //
+        // RETEST FINDING 2026-12-03 ("still opens too short"): this
+        // measurement is FIRST-LINE ONLY — it can measure a TRANSIENT
+        // state. On a fresh panel open (no prior docked inspection) the
+        // panel's own `.task` fetch is still in flight when the placement
+        // evaluates, so it measures the `ContentUnavailableView`/
+        // `ProgressView`, not the populated Form (probe-verified:
+        // populated, the same `sizeThatFits(width: 340, height: nil)`
+        // call measures the FULL ~1035pt form; transient, it measures
+        // ~100pt → the floor). `InspectorPanelWindowConfigurator`
+        // corrects from REAL LAYOUT — once the populated Form has laid
+        // out it grows the window to the form's true document height
+        // through the same clamp below (GROW-ONLY; the `panel_fit`
+        // trace line) — so the default opening height fits ALL
+        // sections on every open path, whatever the placement measured
+        // or restored.
         //
         // The measure: `sizeThatFits(ProposedViewSize(width: 340,
         // height: nil))` — the content wraps at the panel's designed width
