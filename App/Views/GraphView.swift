@@ -965,8 +965,11 @@ struct GraphView: View {
     /// Group by: None / Project / Session / Kind / Semantic (M2.6 enables
     /// the server-backed semantic mode — spec §3.2 `GET /api/v1/cluster`),
     /// plus the k submenu (Default / 2 / 3 / 5 / 8 — a submenu with
-    /// checkmarks, the macOS idiom for a small discrete setting). Semantic
-    /// fetch failures surface as the inline grouping banner, never a crash.
+    /// checkmarks, the macOS idiom for a small discrete setting) and the
+    /// M2.11 Distribution submenu (Strict Bands / Force Only / Auto). All
+    /// three affordances (toolbar, View menu, context menu) drive the SAME
+    /// model path. Semantic fetch failures surface as the inline grouping
+    /// banner, never a crash.
     private var groupByMenu: some View {
         Menu {
             Picker("Group by", selection: groupByBinding) {
@@ -977,6 +980,8 @@ struct GraphView: View {
             .pickerStyle(.inline)
             Divider()
             semanticKSubmenu
+            Divider()
+            distributionSubmenu
         } label: {
             Label("Group by", systemImage: "square.stack.3d.up")
         }
@@ -984,6 +989,33 @@ struct GraphView: View {
         .help("Aggregates nodes into labeled super-nodes; double-click a super-node to explode it")
         .disabled(!model.hasPayload)
         .modifier(measuredWidth(id: "groupBy"))
+    }
+
+    /// The Distribution submenu (M2.11, plan Step 2e — USER-DIRECTED
+    /// 2026-12-03: "perhaps a selectable distribution method and/or some
+    /// sort of heuristic to automatically try to choose an optimal
+    /// display?"): Strict Bands (the topology-aware arrangement — default),
+    /// Force Only (the raw force layout, cover-scaled), Auto (the
+    /// crossing-pressure heuristic picks per payload). Checkmark idiom for
+    /// a small discrete setting; persists across relaunches (AppConfig).
+    private var distributionSubmenu: some View {
+        Menu("Distribution") {
+            Picker("Distribution", selection: distributionMethodBinding) {
+                ForEach(DistributionMethod.allCases, id: \.self) { method in
+                    Text(method.rawValue).tag(method)
+                }
+            }
+        }
+        .disabled(!model.hasPayload)
+        .help("How grouped nodes are arranged — Auto measures each method and picks the least-crossing one")
+    }
+
+    /// The SAME distribution path the View menu and context menu drive.
+    private var distributionMethodBinding: Binding<DistributionMethod> {
+        Binding(
+            get: { model.distributionMethod },
+            set: { method in Task { await model.setDistributionMethod(method) } }
+        )
     }
 
     /// The k control (M2.6): Default omits the `k` parameter (the server's
@@ -1074,6 +1106,8 @@ struct GraphView: View {
                 .pickerStyle(.inline)
                 Divider()
                 semanticKSubmenu
+                Divider()
+                distributionSubmenu
             }
             .disabled(!canvasActionEnabled(.setGrouping(.none), in: actions))
             Menu("Filter") {

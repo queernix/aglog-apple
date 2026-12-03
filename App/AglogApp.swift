@@ -28,7 +28,9 @@ struct AglogApp: App {
         _graphModel = State(initialValue: GraphModel(
             service: { model.service },
             semanticK: config.semanticK,
-            persistSemanticK: { config.semanticK = $0 }
+            persistSemanticK: { config.semanticK = $0 },
+            distributionMethod: config.distributionMethod,
+            persistDistributionMethod: { config.distributionMethod = $0 }
         ))
         _inspectorModel = State(initialValue: InspectorModel(service: { model.service }))
         let library = LibraryModel(service: { model.service }, defaultDays: config.defaultDays)
@@ -40,7 +42,7 @@ struct AglogApp: App {
         // M2.8 evidence pass: the FIRST line of every log session identifies
         // the binary that produced it — no stale-bundle ambiguity ever again.
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        AglogTrace.event("launch", "version=\(version)", "pass=M2.10-toolbar-narrows")
+        AglogTrace.event("launch", "version=\(version)", "pass=M2.11-distribution-refit")
     }
 
     var body: some Scene {
@@ -199,7 +201,9 @@ private struct AglogCommands: Commands {
 
             // Checkmark state mirrors the current mode via the Picker; M2.6
             // enables the server-backed Semantic slot + the k control (the
-            // same submenu the toolbar's Group-by menu shows).
+            // same submenu the toolbar's Group-by menu shows). M2.11 adds
+            // the Distribution picker (the same three affordances — View
+            // menu, toolbar, context menu — drive the same model path).
             Menu("Group By") {
                 Picker("Group By", selection: groupingBinding) {
                     Text("None").tag(GroupByMode.none)
@@ -216,7 +220,24 @@ private struct AglogCommands: Commands {
                     Text("5").tag(5)
                     Text("8").tag(8)
                 }
+                Divider()
+                Picker("Distribution", selection: distributionBinding) {
+                    ForEach(DistributionMethod.allCases, id: \.self) { method in
+                        Text(method.rawValue).tag(method)
+                    }
+                }
             }
+            .disabled(!hasPayload)
+
+            // Refit Distribution (⇧⌘F, M2.11): re-apply the fill transform at
+            // the CURRENT zoom and pan — the fill-view rule as an explicit
+            // user action. ⌘0 Fit stays the scale-reset; the shortcut was
+            // chosen per macOS convention against the registered set
+            // (⌘±/⌘0/⇧⌘R/⌘R/⌘I/⌘E — never duplicated, spec §6.2).
+            Button("Refit Distribution") {
+                model.refitDistribution()
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
             .disabled(!hasPayload)
         }
     }
@@ -234,6 +255,15 @@ private struct AglogCommands: Commands {
         Binding(
             get: { model.semanticK },
             set: { k in Task { await model.setSemanticK(k) } }
+        )
+    }
+
+    /// The SAME distribution path the toolbar's and context menu's Group-by
+    /// menus drive (M2.11 — one source of truth).
+    private var distributionBinding: Binding<DistributionMethod> {
+        Binding(
+            get: { model.distributionMethod },
+            set: { method in Task { await model.setDistributionMethod(method) } }
         )
     }
 }

@@ -33,12 +33,19 @@ import CoreGraphics
 ///                         control, menu, fit, recenter, …) — the sibling-path
 ///                         detector: an unexpected mutator between drag events
 ///                         shows up with its own src
-/// - `grouping_epoch`     — one per grouping-mode / k change (M2.6): mode,
-///                         effective k, the fill transform applied to the new
-///                         layout, and the viewport UNCHANGED — grouping
-///                         fills the visible rect at the current zoom
-///                         (user-directed 2026-12-02); no `viewport src=fit`
-///                         line ever rides a grouping epoch
+/// - `grouping_epoch`     — one per grouping-mode / k / distribution change
+///                        (M2.6; M2.11 adds the distribution fields): mode,
+///                         effective k, `dist=` the applied distribution
+///                         method (`na` ungrouped), `pick=` the Auto
+///                         heuristic's per-payload winner (Auto only —
+///                         auditable), `src=` the source path (`grouping` =
+///                         the automatic on-change fill, `control-refit` =
+///                         the explicit ⇧⌘F Refit Distribution command), the
+///                         fill transform applied to the new layout, and the
+///                         viewport UNCHANGED — grouping fills the visible
+///                         rect at the current zoom (user-directed
+///                         2026-12-02); no `viewport src=fit` line ever rides
+///                         a grouping epoch
 /// - `frame`            — a tagged region's global frame, deduplicated per
 ///                        id (only CHANGES land): `toolbar.*` items,
 ///                        `graph.canvas`, `content.detail`, `inspector.panel`,
@@ -136,6 +143,12 @@ enum AglogTrace {
         store.append(event: name, fields)
     }
 
+    /// Array-fields variant (call sites that build their field list
+    /// dynamically — e.g. the distribution-tagged `grouping_epoch` line).
+    static func event(_ name: String, fields: [String]) {
+        store.append(event: name, fields)
+    }
+
     /// A geometry snapshot, deduplicated per id (only CHANGES land in the
     /// log) — toolbar items and the inspector panel report through this.
     static func frame(_ id: String, _ frame: CGRect) {
@@ -153,6 +166,7 @@ enum AglogTrace {
     }
     #else
     static func event(_ name: String, _ fields: String...) {}
+    static func event(_ name: String, fields: [String]) {}
     static func frame(_ id: String, _ rect: CGRect) {}
     static func pt(_ p: CGPoint) -> String { "" }
     static func sz(_ s: CGSize) -> String { "" }

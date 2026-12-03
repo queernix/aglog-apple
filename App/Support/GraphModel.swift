@@ -264,6 +264,22 @@ final class GraphModel {
     private var clusterAssignments: [String: String] = [:]
     /// The last clustering's server-side counts (surface/testing).
     private(set) var semanticClusterCounts: ClusterCounts?
+
+    // MARK: - Distribution method (M2.11, plan Step 2e)
+
+    /// The persisted distribution-method choice — Strict Bands / Force Only
+    /// / Auto (USER-DIRECTED 2026-12-03: "perhaps a selectable distribution
+    /// method and/or some sort of heuristic…"). Wired to `AppConfig` by the
+    /// app (the same pattern as `semanticK`); tests inject. Grouped layouts
+    /// only — ungrouped stay the plain force layout.
+    private(set) var distributionMethod: DistributionMethod
+    /// Persists `distributionMethod` (wired to AppConfig by the app; tests inject).
+    private let persistDistributionMethod: ((DistributionMethod) -> Void)?
+    /// The method the LAST GROUPED layout actually applied. Auto resolves to
+    /// the per-payload winner, so THIS is what the trace's `pick=` field
+    /// records (the auditable selection) and what tests assert. `nil` while
+    /// ungrouped (no distribution in play).
+    private(set) var appliedDistributionMethod: DistributionMethod?
     /// Non-nil when the last semantic fetch failed — surfaced INLINE near the
     /// Group-by control (friendly error, never a crash; the mode stays on
     /// its previous setting and the item stays retryable).
@@ -285,11 +301,15 @@ final class GraphModel {
     init(
         service: @escaping ServiceProvider,
         semanticK: Int = 0,
-        persistSemanticK: ((Int) -> Void)? = nil
+        persistSemanticK: ((Int) -> Void)? = nil,
+        distributionMethod: DistributionMethod = .defaultMethod,
+        persistDistributionMethod: ((DistributionMethod) -> Void)? = nil
     ) {
         self.service = service
         self.semanticK = max(0, semanticK)
         self.persistSemanticK = persistSemanticK
+        self.distributionMethod = distributionMethod
+        self.persistDistributionMethod = persistDistributionMethod
     }
 
     // MARK: Fetching (FR-6 re-query)
@@ -439,7 +459,7 @@ final class GraphModel {
         aggregation.setMode(mode, assignments: clusterAssignments)
         explodedPositions = [:]
         await runLayout(generation: fetchGeneration)
-        fillVisibleViewport(mode: mode)
+        fillVisibleViewport(mode: mode, source: "grouping")
         groupingEpoch += 1
     }
 
@@ -455,7 +475,7 @@ final class GraphModel {
         if await loadSemanticAssignments() {
             explodedPositions = [:]
             await runLayout(generation: fetchGeneration)
-            fillVisibleViewport(mode: .semantic)
+            fillVisibleViewport(mode: .semantic, source: "grouping")
             groupingEpoch += 1
         }
     }
@@ -493,8 +513,42 @@ final class GraphModel {
         aggregation.setMode(.semantic, assignments: clusterAssignments)
         explodedPositions = [:]
         await runLayout(generation: fetchGeneration)
-        fillVisibleViewport(mode: .semantic)
+        fillVisibleViewport(mode: .semantic, source: "grouping")
         groupingEpoch += 1
+    }
+
+    // MARK: - Distribution selector + refit (M2.11, plan Step 2e)
+
+    /// The Distribution selector (USER-DIRECTED 2026-12-03: "perhaps a
+    /// selectable distribution method and/or some sort of heuristic to
+    /// automatically try to choose an optimal display?"): persists the
+    /// choice (AppConfig, the same pattern as semanticK) and — while a
+    /// GROUPED layout is showing — re-applies the arrangement through the
+    /// SAME `runLayout` path (one source of truth; Auto re-resolves on the
+    /// current payload). Ungrouped: persist only (the method is inert
+    /// there — no epoch, no relayout).
+    func setDistributionMethod(_ method: DistributionMethod) async {
+        guard method != distributionMethod else { return }
+        distributionMethod = method
+        persistDistributionMethod?(method)
+        guard isGrouped, payload != nil else { return }
+        await runLayout(generation: fetchGeneration)
+        fillVisibleViewport(mode: aggregation.mode, source: "grouping")
+        groupingEpoch += 1
+    }
+
+    /// Refit Distribution (⇧⌘F, USER-DIRECTED 2026-12-03: "an option (with
+    /// shortcut) to refit the distribution to the current zoom level"):
+    /// re-apply the fill transform at the CURRENT zoom and pan — the
+    /// fill-view rule as an EXPLICIT user action. The viewport VALUE is
+    /// never touched (⌘0 Fit stays the scale-reset; the automatic on-change
+    /// path is untouched), and the `grouping_epoch` trace line this emits
+    /// carries `src=control-refit` so the sibling-path detector can tell a
+    /// user refit from an automatic epoch. Honest no-op without a payload
+    /// (the menu item disables on the same rule).
+    func refitDistribution() {
+        guard payload != nil else { return }
+        fillVisibleViewport(mode: aggregation.mode, source: "control-refit")
     }
 
     // MARK: - Fill-the-visible-viewport (M2.6, user-directed 2026-12-02)
@@ -507,7 +561,15 @@ final class GraphModel {
     /// Fit (⌘0) and Recenter stay the only paths that move it on purpose,
     /// and the trace's `grouping_epoch` line records the unchanged viewport
     /// as the honest no-fit proof.
-    private func fillVisibleViewport(mode: GroupByMode) {
+    ///
+    /// M2.11: `source` tags the trace line (`src=`) — the automatic
+    /// grouping paths emit `src=grouping`; the explicit ⇧⌘F Refit command
+    /// emits `src=control-refit` (the sibling-path detector stays honest).
+    /// The line also carries the distribution fields: `dist=` the SELECTED
+    /// method (`na` when ungrouped — no distribution in play) and — under
+    /// Auto — `pick=` the per-payload winner the heuristic chose, so the
+    /// selection is auditable end to end.
+    private func fillVisibleViewport(mode: GroupByMode, source: String) {
         guard let size = canvasSize, size.width > 0, size.height > 0 else { return }
         let bounds = contentBounds
         guard bounds.width > 0 || bounds.height > 0 else { return }
@@ -528,14 +590,21 @@ final class GraphModel {
         layoutPositions = layoutPositions.mapValues(transform)
         dragPositions = dragPositions.mapValues(transform)
         rebuildExplodedPositions() // member rings follow their transformed anchors
-        AglogTrace.event(
-            "grouping_epoch",
+        var fields: [String] = [
             "mode=\(mode.rawValue)",
             "k=\(mode == .semantic ? (semanticKParameter.map(String.init) ?? "default") : "na")",
+            "dist=\(mode == .none ? "na" : distributionMethod.traceToken)",
+        ]
+        if distributionMethod == .auto, let applied = appliedDistributionMethod {
+            fields.append("pick=\(applied.traceToken)")
+        }
+        fields.append(contentsOf: [
+            "src=\(source)",
             "fill_scale=\(AglogTrace.num(fillScale))",
             "bounds=\(AglogTrace.rect(bounds))",
-            "viewport=\(AglogTrace.vp(viewport))"
-        )
+            "viewport=\(AglogTrace.vp(viewport))",
+        ])
+        AglogTrace.event("grouping_epoch", fields: fields)
     }
 
     /// Rebuild the aggregated layout after a filter change (group membership
@@ -830,13 +899,16 @@ final class GraphModel {
     /// Run (or re-run) the force layout over the CURRENT render set: all wire
     /// nodes ungrouped (positions exist even for type-hidden ones), or the
     /// aggregated super-node graph when grouped — fewer nodes, even cleaner.
-    /// GROUPED layouts then run the topology-aware arrangement pass (plan
-    /// Step 2d, USER-DIRECTED 2026-12-02): class by distance from the
-    /// grouping category, then soft radial bands (groups contracted inward,
-    /// direct satellites in a middle band, the rest outward) with organic
-    /// seeded fill — satellite→group edges run radially instead of crossing
-    /// the packed interior. Ungrouped layouts are UNTOUCHED (the readability
-    /// gates on the plain force layout stand unchanged).
+    /// GROUPED layouts then apply the DISTRIBUTION METHOD (M2.11, plan
+    /// Step 2e): Strict Bands runs the topology-aware arrangement pass (the
+    /// grouping category contracts inward, direct satellites in a middle
+    /// band, the rest outward — plan Step 2d), Force Only keeps the raw force
+    /// output (the pre-particle-cloud behavior), and Auto computes the
+    /// crossing-pressure metric for both candidates on the ACTUAL payload
+    /// and takes the lower (a pure function of the payload — the resolved
+    /// method lands in `appliedDistributionMethod` for the trace and tests).
+    /// Ungrouped layouts are UNTOUCHED (the readability gates on the plain
+    /// force layout stand unchanged).
     private func runLayout(generation: Int) async {
         guard let payload else { return }
         let aggregated = isGrouped ? currentAggregation() : nil
@@ -862,6 +934,7 @@ final class GraphModel {
             layoutPositions = [:]
             layoutConverged = false
             layoutIterationsRun = 0
+            appliedDistributionMethod = nil
             rebuildExplodedPositions()
             layoutEpoch += 1
             return
@@ -873,24 +946,58 @@ final class GraphModel {
         )
         let classes = arrangementClasses
         let linksForArrangement = aggregatedLinks
+        let method = distributionMethod
+        let crossingRadius = GraphViewport.baseNodeRadius
         let result = await Task.detached(priority: .userInitiated) {
             // Deterministic pure math: same inputs ⇒ same output; the
             // arrangement runs in the same detached task (Sendable values).
             let computed = layout.compute()
-            let positions = classes == nil
-                ? computed.positions
-                : GroupedArrangement.arrange(
+            guard let classes else {
+                // Ungrouped: the plain force layout — no distribution in play.
+                return (
                     positions: computed.positions,
-                    classes: classes!,
+                    converged: computed.converged,
+                    iterationsRun: computed.iterationsRun,
+                    appliedMethod: nil as DistributionMethod?
+                )
+            }
+            switch method {
+            case .forceOnly:
+                // The raw force output, cover-scaled by the fill transform —
+                // the documented pre-particle-cloud behavior.
+                return (
+                    positions: computed.positions,
+                    converged: computed.converged,
+                    iterationsRun: computed.iterationsRun,
+                    appliedMethod: DistributionMethod.forceOnly
+                )
+            case .strictBands:
+                let arranged = GroupedArrangement.arrange(
+                    positions: computed.positions,
+                    classes: classes,
                     links: linksForArrangement,
                     seed: 0
                 )
-            return (positions: positions, converged: computed.converged, iterationsRun: computed.iterationsRun)
+                return (arranged, computed.converged, computed.iterationsRun, DistributionMethod.strictBands)
+            case .auto:
+                // The heuristic: both candidates measured with the gate's
+                // own metric, lower wins; the resolution is auditable via
+                // `appliedDistributionMethod` → the trace's `pick=` field.
+                let (resolvedMethod, arranged) = GroupedArrangement.autoArrangement(
+                    positions: computed.positions,
+                    classes: classes,
+                    links: linksForArrangement,
+                    nodeRadius: crossingRadius,
+                    seed: 0
+                )
+                return (arranged, computed.converged, computed.iterationsRun, resolvedMethod)
+            }
         }.value
         guard generation == fetchGeneration else { return }
         layoutPositions = result.positions
         layoutConverged = result.converged
         layoutIterationsRun = result.iterationsRun
+        appliedDistributionMethod = result.appliedMethod
         rebuildExplodedPositions()
         layoutEpoch += 1
     }

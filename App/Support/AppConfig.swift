@@ -63,6 +63,7 @@ final class AppConfig {
         static let binaryPath = "server.binaryPath"
         static let defaultDays = "graph.defaultDays"
         static let semanticK = "graph.semanticK"
+        static let distributionMethod = "graph.distributionMethod"
     }
 
     private enum Days: Int {
@@ -93,6 +94,14 @@ final class AppConfig {
     /// Persisted so the k choice survives relaunches.
     var semanticK: Int {
         didSet { defaults.set(semanticK, forKey: Key.semanticK) }
+    }
+
+    /// Grouped-layout distribution method (M2.11, plan Step 2e): Strict
+    /// Bands (default) / Force Only / Auto. Persisted so the choice
+    /// survives relaunches; unknown stored values fall back to the default
+    /// (forward-compat with future methods).
+    var distributionMethod: DistributionMethod {
+        didSet { defaults.set(distributionMethod.rawValue, forKey: Key.distributionMethod) }
     }
 
     /// Bearer token (secret — Keychain-backed). Not observed by the observation macro
@@ -167,6 +176,9 @@ final class AppConfig {
         self.binaryPathOverride = defaults.string(forKey: Key.binaryPath) ?? ""
         self.defaultDays = defaults.object(forKey: Key.defaultDays) as? Int ?? Days.all.rawValue
         self.semanticK = defaults.object(forKey: Key.semanticK) as? Int ?? 0
+        self.distributionMethod = DistributionMethod(
+            rawValue: defaults.string(forKey: Key.distributionMethod) ?? ""
+        ) ?? .defaultMethod
         self._token = KeychainStore.read(service: keychainService, account: Self.tokenAccount) ?? ""
     }
 
