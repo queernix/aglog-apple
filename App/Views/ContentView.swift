@@ -384,7 +384,7 @@ struct ContentView: View {
             // escalates through `graphModel.showInspectorPanel()`, which
             // calls this closure — `.commands` cannot capture the
             // environment, so the wiring lives here, once.
-            graphModel.openInspectorPanel = { openWindow(id: "inspector-panel") }
+            graphModel.openInspectorPanel = { openWindow(id: InspectorPanel.sceneID) }
         }
         // M2.6 tier interplay: selection NO LONGER auto-presents the docked
         // inspector — a click is the Tier-1 quick-look (popover at the node);

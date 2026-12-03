@@ -67,21 +67,61 @@ struct AglogApp: App {
             AglogCommands(model: graphModel, library: libraryModel)
         }
         // M2.6 Tier 3 — the pop-out inspector panel (plan Task 21 Step 2c):
-        // a utility-style window studying the SAME selection as the docked
-        // column (`openWindow(id:)` focuses an existing panel instead of
-        // stacking duplicates). The content is the SAME reusable
-        // `InspectorView` component over the SAME shared `InspectorModel` —
-        // two presentations of one truth. Opening the panel hides the docked
+        // a UTILITY PANEL studying the SAME selection as the docked column
+        // (openWindow(id:) focuses an existing panel instead of stacking
+        // duplicates). The content is the SAME reusable `InspectorView`
+        // component over the SAME shared `InspectorModel` — two
+        // presentations of one truth. Opening the panel hides the docked
         // column (HIG panel: "typically appears only when people need it" —
         // keeping both would duplicate the same study surface); closing the
         // panel does not auto re-dock — Toggle Inspector (⌘I) is the
         // one-action way back.
-        WindowGroup("Inspector", id: "inspector-panel") {
+        //
+        // A PROPER PANEL, NOT A DOCUMENT WINDOW (USER-DIRECTED 2026-12-03:
+        // "ensure that the inspector is either a proper `Panel` or `HUD
+        // Panel`. It currently appears to be a regular window with all 3
+        // stoplight controls."): the scene is SwiftUI's native
+        // `UtilityWindow` (macOS 15+, WWDC24 "Tailor macOS windows with
+        // SwiftUI") — Apple's scene type for exactly this surface
+        // ("tool palettes or inspector windows"). Its documented defaults
+        // ARE the HIG Panels contract, zero AppKit restyling needed:
+        //   • NOT MINIMIZABLE ("They are not minimizable by default" — the
+        //     HIG: "avoid making a panel's minimize button available";
+        //     the yellow stoplight is gone, close remains).
+        //   • NONACTIVATING ("They only become focused when explicitly
+        //     needed" — NSPanel becomesKeyOnlyIfNeeded semantics: clicking
+        //     the panel's content does not steal key focus from the main
+        //     window; typing continues to go where it was going).
+        //   • FLOATS ABOVE THE DOCUMENT (default window level `.floating`).
+        //   • NOT A HUD — the HIG reserves HUD panels for media/immersive
+        //     apps ("use a HUD only in a media-oriented app that presents
+        //     movies, photos, or slides..."); the inspector is a standard
+        //     utility surface with controls, so a STANDARD panel it is.
+        //   • HIDES WHEN THE APP IS INACTIVE — the scene's documented
+        //     default ("They hide when the window is no longer active",
+        //     matching the HIG: "When your app is inactive, hide all of
+        //     its panels") — OVERRIDDEN, USER-DIRECTED (2026-12-03 API
+        //     lead: the user studies the inspector while switching apps):
+        //     the panel must stay on screen while other apps are
+        //     frontmost. This is the ONE behavior not covered by the
+        //     scene's native semantics — applied surgically by
+        //     `InspectorPanelWindowConfigurator` (flips the backing
+        //     NSPanel's hidesOnDeactivate once per window open, with a
+        //     `panel_config` evidence trace line).
+        //   • NOT IN THE WINDOW MENU'S DOCUMENT LIST (panels "aren't
+        //     documents or standard app windows, and they don't belong in
+        //     the Window menu's list" — the HIG); instead the scene auto-
+        //     adds a View-menu toggle, which commandsRemoved() removes so
+        //     the app's own "Show Inspector as Panel" entry point (View
+        //     menu + context menu + quick-look escalation, unchanged)
+        //     stays the ONE path.
+        UtilityWindow(InspectorPanel.title, id: InspectorPanel.sceneID) {
             InspectorPanelView()
                 .environment(appModel)
                 .environment(graphModel)
                 .environment(inspectorModel)
         }
+        .commandsRemoved()
         // TIER-3 CONTENT-DRIVEN INITIAL HEIGHT (user report 2026-12-03: the
         // old fixed default truncated longer documents — "forces scrolling
         // on first open"; the panel should open tall enough to show ALL
@@ -119,9 +159,12 @@ struct AglogApp: App {
         // width unless the content demands otherwise — it does not).
         .defaultWindowPlacement { content, context in
             let visible = context.defaultDisplay.visibleRect
-            let natural = content.sizeThatFits(ProposedViewSize(width: 340, height: nil)).height
-            let fallback: CGFloat = 520 // the previous fixed default
-            let height = min(max(natural > 0 ? natural : fallback, 320), visible.height)
+            let natural = content.sizeThatFits(ProposedViewSize(width: InspectorPanel.width, height: nil)).height
+            // The clamp (InspectorPanel.appliedHeight — the extracted,
+            // unit-tested math): floor at the content's minHeight, cap at
+            // the screen's visible-frame height, zero measurement falls
+            // back to the previous fixed default.
+            let height = InspectorPanel.appliedHeight(natural: natural, visibleHeight: visible.height)
             // Evidence (the always-on trace): the measurement + clamps +
             // applied height, one line per new panel window — the XCUI
             // content-fit gate reads this line and asserts the math, the
@@ -131,11 +174,11 @@ struct AglogApp: App {
                 "natural=\(AglogTrace.num(natural))",
                 "cap=\(AglogTrace.num(visible.height))",
                 "applied=\(AglogTrace.num(height))",
-                "w=340"
+                "w=\(AglogTrace.num(InspectorPanel.width))"
             )
             // Position stays nil (both axes) — the system's default
             // cascade placement; only the SIZE is content-driven.
-            return WindowPlacement(x: nil, y: nil, width: 340, height: height)
+            return WindowPlacement(x: nil, y: nil, width: InspectorPanel.width, height: height)
         }
         Settings {
             SettingsView()
@@ -156,6 +199,7 @@ private struct InspectorPanelView: View {
         InspectorView(model: inspectorModel, rootID: model.selection)
             .frame(minWidth: 280, idealWidth: 340, minHeight: 320)
             .accessibilityIdentifier("inspector.popout")
+            .background(InspectorPanelWindowConfigurator())
             .onAppear { graphModel.setInspectorPanelVisible(true) }
             .onDisappear { graphModel.setInspectorPanelVisible(false) }
     }
