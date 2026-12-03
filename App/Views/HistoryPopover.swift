@@ -109,7 +109,13 @@ struct HistoryPopover: View {
                     }
                 }
             }
-            .frame(maxHeight: 420)
+            // A ScrollView has no intrinsic content size: a maxHeight-ONLY
+            // frame collapses the popover's ideal height toward zero (the
+            // squat-popover bug — a macOS popover sizes to its content's
+            // ideal). The minHeight pins the floor so the first listings
+            // read in full; the maxHeight keeps long lists from eating the
+            // screen.
+            .frame(minHeight: 280, maxHeight: 420)
             if history.hasMore {
                 Divider()
                 Button {
