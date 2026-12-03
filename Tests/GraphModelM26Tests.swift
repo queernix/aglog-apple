@@ -129,22 +129,23 @@ struct GraphModelM26Tests {
 
         #expect(model.aggregation.mode == .semantic)
         #expect(model.groupingEpoch == epochBefore + 1)
-        // C1 (a1,k1,k2) and C2 (a2,a3,a4) fold into super-nodes; the 8
-        // singleton nodes stay individual → 10 display items.
-        #expect(model.displayNodes.count == 10)
+        // C1 (a1, Concept/sacct, k1, k2) and C2 (a2,a3,a4, Project/xdmod)
+        // fold into super-nodes; the 6 singleton nodes stay individual →
+        // 8 display items (concepts+projects embed post-migration-003).
+        #expect(model.displayNodes.count == 8)
         let c1 = try #require(model.displayNodes.first { $0.id == "group:semantic:C1" })
         #expect(c1.isSuper)
         #expect(c1.label == "semantic cluster C1 — 1 activity · 2 knowledge")
-        #expect(c1.memberCount == 3)
+        #expect(c1.memberCount == 4)
         let c2 = try #require(model.displayNodes.first { $0.id == "group:semantic:C2" })
-        #expect(c2.memberCount == 3)
+        #expect(c2.memberCount == 4)
         // The aggregated set feeds the SAME layout: every item positioned.
         for node in model.displayNodes {
             #expect(model.position(of: node.id) != nil, "no position for \(node.id)")
         }
         // The server's counts surface for the UI/tests.
         #expect(model.semanticClusterCounts?.nodes == 14)
-        #expect(model.semanticClusterCounts?.clusters == 10)
+        #expect(model.semanticClusterCounts?.clusters == 8)
 
         // Explode/collapse works exactly as with the structural modes: the
         // exploded cluster's members render individually around the super-
@@ -167,12 +168,12 @@ struct GraphModelM26Tests {
     @Test func semanticGroupingComposesWithSearchDimming() async throws {
         let model = await loadedModel()
         await model.setGrouping(.semantic)
-        // "sacct" matches Concept/sacct and Knowledge/k2 on the wire; k2
-        // folds into C1, so the SUPER-NODE lights up (same rule as the
-        // structural modes).
+        // "sacct" matches Concept/sacct and Knowledge/k2 on the wire — but
+        // post-migration-003 sacct embeds and folds into C1 too, so only the
+        // SUPER-NODE lights up (members never match individually).
         model.searchText = "sacct"
         #expect(model.matchedDisplayIDs?.contains("group:semantic:C1") == true)
-        #expect(model.matchedDisplayIDs?.contains("Concept/sacct") == true)
+        #expect(model.matchedDisplayIDs?.contains("Concept/sacct") == false)
         #expect(model.matchedDisplayIDs?.contains("group:semantic:C2") == false)
     }
 
@@ -195,7 +196,7 @@ struct GraphModelM26Tests {
         await model.retrySemanticGrouping()
         #expect(model.aggregation.mode == .semantic)
         #expect(model.groupingError == nil)
-        #expect(model.displayNodes.count == 10)
+        #expect(model.displayNodes.count == 8)
     }
 
     @Test func kControlSendsPersistsAndRegroupsWhileSemanticIsActive() async throws {
@@ -225,7 +226,7 @@ struct GraphModelM26Tests {
         await model.setSemanticK(2)
         #expect(service.sentK == [3, 2])
         #expect(model.groupingEpoch == epoch + 1)
-        #expect(model.displayNodes.count == 10)
+        #expect(model.displayNodes.count == 8)
 
         // Default (0) omits the parameter on the wire — the server's k=5.
         await model.setSemanticK(0)

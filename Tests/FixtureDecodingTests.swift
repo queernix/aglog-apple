@@ -180,7 +180,7 @@ struct FixtureDecodingTests {
         #expect(cluster.k == 2, "the effective k is echoed")
         #expect(cluster.generatedAt == "2026-11-30T12:00:00Z")
         #expect(cluster.counts.nodes == 14)
-        #expect(cluster.counts.clusters == 10)
+        #expect(cluster.counts.clusters == 8)
         // Wire-universe invariant (spec §3.2): assignments cover the /graph
         // node universe — same ids, no strays.
         let graph = try Fixtures.decode(GraphPayload.self, from: "graph.json")

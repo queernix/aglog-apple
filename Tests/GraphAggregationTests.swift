@@ -182,23 +182,23 @@ struct GraphAggregationTests {
         #expect(agg.groups.count == 2, "only C1 and C2 have ≥ 2 members")
 
         let c1 = try #require(agg.groups.first { $0.id == "group:semantic:C1" })
-        #expect(c1.memberIDs == ["Activity/a1", "Knowledge/k1", "Knowledge/k2"])
+        #expect(c1.memberIDs == ["Activity/a1", "Concept/sacct", "Knowledge/k1", "Knowledge/k2"])
         #expect(c1.label == "semantic cluster C1 — 1 activity · 2 knowledge")
-        // Dominant member type: 2 knowledge beat 1 activity.
+        // Dominant member type: 2 knowledge beat 1 activity and 1 concept.
         #expect(c1.dominantType == .knowledge)
 
         let c2 = try #require(agg.groups.first { $0.id == "group:semantic:C2" })
-        #expect(c2.memberIDs == ["Activity/a2", "Activity/a3", "Activity/a4"])
+        #expect(c2.memberIDs == ["Activity/a2", "Activity/a3", "Activity/a4", "Project/xdmod"])
         #expect(c2.label == "semantic cluster C2 — 3 activities")
         #expect(c2.dominantType == .activity)
 
-        // Singletons (and unassigned nodes) stay individual: 14 − 6 folded.
-        #expect(agg.individualIDs.count == 8)
-        #expect(Set(["Actor/hermes", "Actor/jamie", "Project/xdmod", "Session/s1",
-                     "Session/s2", "Concept/sacct", "Artifact/report-csv",
-                     "Repository/aglog"]).isSubset(of: Set(agg.individualIDs)))
+        // Singletons (and unassigned nodes) stay individual: 14 − 8 folded.
+        #expect(agg.individualIDs.count == 6)
+        #expect(Set(["Actor/hermes", "Actor/jamie", "Artifact/report-csv",
+                     "Repository/aglog", "Session/s1",
+                     "Session/s2"]).isSubset(of: Set(agg.individualIDs)))
         #expect(agg.groupOf["Activity/a1"] == "group:semantic:C1")
-        #expect(agg.groupOf["Concept/sacct"] == nil)
+        #expect(agg.groupOf["Concept/sacct"] == "group:semantic:C1")
     }
 
     @Test func semanticSingletonClustersAndUnassignedNodesStayIndividual() {
@@ -224,10 +224,11 @@ struct GraphAggregationTests {
     }
 
     @Test func semanticGroupingSurvivesTypeFilters() {
-        // Hide knowledge: C1 drops to one member (a1) → no super-node; C2
-        // keeps its three activities. Group membership derives from the
+        // Hide knowledge AND concepts (both embed post-migration-003): C1
+        // drops to one member (a1) → no super-node; C2 keeps its three
+        // activities (+ the project). Group membership derives from the
         // VISIBLE graph.
-        let visible = payload.nodes.filter { $0.type != .knowledge }
+        let visible = payload.nodes.filter { $0.type != .knowledge && $0.type != .concept }
         let agg = build(.semantic, state: semanticState(), visible: visible)
         #expect(agg.groups.map(\.id) == ["group:semantic:C2"])
         #expect(agg.individualIDs.contains("Activity/a1"), "C1 collapsed to a singleton")

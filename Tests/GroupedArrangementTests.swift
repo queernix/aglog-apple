@@ -169,13 +169,17 @@ struct GroupedArrangementTests {
         #expect(classes["group:semantic:C1"] == 0)
         #expect(classes["group:semantic:C2"] == 0)
         #expect(classes["Activity/a1"] == 0)
+        // Post-migration-003: the embedded concept and project fold INTO
+        // their clusters as class-0 members.
+        #expect(classes["Concept/sacct"] == 0)
+        #expect(classes["Project/xdmod"] == 0)
         // Class 1 — direct satellites: sessions (C-members' session edges),
-        // the concept/artifact/actor the members link to.
-        for id in ["Session/s1", "Session/s2", "Concept/sacct", "Artifact/report-csv", "Actor/jamie"] {
+        // the artifact/actor the members link to.
+        for id in ["Session/s1", "Session/s2", "Artifact/report-csv", "Actor/jamie", "Repository/aglog"] {
             #expect(classes[id] == 1, "\(id) has a direct edge to a cluster")
         }
         // Class 2 — reachable only through class-1 nodes.
-        for id in ["Actor/hermes", "Project/xdmod", "Repository/aglog"] {
+        for id in ["Actor/hermes"] {
             #expect(classes[id] == 2)
         }
     }
