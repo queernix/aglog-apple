@@ -90,8 +90,23 @@ struct InspectorView: View {
     }
 
     /// Back/breadcrumb navigation over the drill-down stack (FR-2).
+    ///
+    /// 2026-12-03 crash (user-reported EXC_BREAKPOINT: `closure #3 … in
+    /// breadcrumbSection.getter` → `Array._checkSubscript`, inside
+    /// `ForEachChild.updateValue()` — viewing a Repository node, clicking an
+    /// edge): the ForEach subscripted the LIVE `@Observable` array inside an
+    /// offset-identity body, so a stack mutation landing in the same SwiftUI
+    /// transaction (the click's drill-down, or a selection change resetting
+    /// the stack through `open`) left a child evaluating a stale index
+    /// against the mutated array — out of bounds. The fix is VALUE SEMANTICS:
+    /// capture the path ONCE per view update and read ONLY the snapshot —
+    /// a mid-transaction mutation cannot invalidate children built against
+    /// the captured value; SwiftUI rebuilds with the next update's fresh
+    /// snapshot. Offset identity is deliberate (drill-down paths may legally
+    /// revisit a document, so id-by-element would collide on duplicate ids).
     private var breadcrumbSection: some View {
-        Section("Path") {
+        let path = model.breadcrumb
+        return Section("Path") {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     Button {
@@ -103,9 +118,9 @@ struct InspectorView: View {
                     .accessibilityLabel("Go back to previous document")
                     .help("Go back")
 
-                    ForEach(model.breadcrumb.indices, id: \.self) { index in
-                        let id = model.breadcrumb[index]
-                        if index < model.breadcrumb.count - 1 {
+                    ForEach(path.indices, id: \.self) { index in
+                        let id = path[index]
+                        if index < path.count - 1 {
                             Button(id) { model.pop(to: index) }
                                 .buttonStyle(.link)
                                 .lineLimit(1)
@@ -116,7 +131,7 @@ struct InspectorView: View {
                                 .lineLimit(1)
                                 .foregroundStyle(.secondary)
                         }
-                        if index < model.breadcrumb.count - 1 {
+                        if index < path.count - 1 {
                             Image(systemName: "chevron.right")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
@@ -125,7 +140,7 @@ struct InspectorView: View {
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Drill-down path, \(model.breadcrumb.count) documents deep")
+            .accessibilityLabel("Drill-down path, \(path.count) documents deep")
         }
     }
 
