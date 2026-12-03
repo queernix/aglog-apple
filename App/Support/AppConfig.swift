@@ -64,6 +64,7 @@ final class AppConfig {
         static let defaultDays = "graph.defaultDays"
         static let semanticK = "graph.semanticK"
         static let distributionMethod = "graph.distributionMethod"
+        static let updateInterval = "updates.interval"
     }
 
     private enum Days: Int {
@@ -102,6 +103,17 @@ final class AppConfig {
     /// (forward-compat with future methods).
     var distributionMethod: DistributionMethod {
         didSet { defaults.set(distributionMethod.rawValue, forKey: Key.distributionMethod) }
+    }
+
+    /// Live-update interval (M2.12, plan Step 2f — USER-DIRECTED:
+    /// "Control of the update interval may also be useful"): Auto (the
+    /// existing healthy-cadence poll) / Every 5 Seconds / Every 30 Seconds /
+    /// Off (revision comparison paused; connection health polling
+    /// continues). The Settings picker and the View-menu item drive this
+    /// ONE stored property. Unknown stored values coerce to Auto
+    /// (`UpdateInterval.coerce`).
+    var updateInterval: UpdateInterval {
+        didSet { defaults.set(updateInterval.rawValue, forKey: Key.updateInterval) }
     }
 
     /// Bearer token (secret — Keychain-backed). Not observed by the observation macro
@@ -179,6 +191,7 @@ final class AppConfig {
         self.distributionMethod = DistributionMethod(
             rawValue: defaults.string(forKey: Key.distributionMethod) ?? ""
         ) ?? .defaultMethod
+        self.updateInterval = UpdateInterval.coerce(defaults.string(forKey: Key.updateInterval))
         self._token = KeychainStore.read(service: keychainService, account: Self.tokenAccount) ?? ""
     }
 

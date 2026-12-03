@@ -34,27 +34,28 @@ struct GraphModelM25aTests {
             try Fixtures.decode(Meta.self, from: "meta.json")
         }
 
-        func graph(days: Int?, project: String?) async throws -> GraphPayload {
+        func revisions(limit: Int?) async throws -> [RevisionInfo] { [] }
+        func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload {
             try graphResult.get()
         }
 
-        func document(id: String) async throws -> AglogDocument {
-            try JSONDecoder().decode(AglogDocument.self, from: try await rawDocument(id: id))
+        func document(id: String, ref: String?) async throws -> AglogDocument {
+            try JSONDecoder().decode(AglogDocument.self, from: try await rawDocument(id: id, ref: ref))
         }
 
-        func rawDocument(id: String) async throws -> Data {
+        func rawDocument(id: String, ref: String?) async throws -> Data {
             Data(#"{"@id": "\#(id)", "@type": "Concept", "label": "stub"}"#.utf8)
         }
 
-        func projects() async throws -> [ProjectSummary] { [] }
+        func projects(ref: String?) async throws -> [ProjectSummary] { [] }
 
-        func timeline(project: String, days: Int?) async throws -> Timeline {
+        func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline {
             try Fixtures.decode(Timeline.self, from: "timeline.json")
         }
 
-        func workstream(project: String, days: Int?) async throws -> Data { Data() }
+        func workstream(project: String, days: Int?, ref: String?) async throws -> Data { Data() }
 
-        func review(days: Int?) async throws -> ReviewReport {
+        func review(days: Int?, ref: String?) async throws -> ReviewReport {
             try Fixtures.decode(ReviewReport.self, from: "review.json")
         }
 

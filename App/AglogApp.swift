@@ -20,20 +20,41 @@ struct AglogApp: App {
     /// toolbar, and the File-menu ⌘E command — every surface drives the
     /// same paths.
     @State private var libraryModel: LibraryModel
+    /// M2.12 history (plan Step 2f): the revision list + pinned-mode state.
+    /// ONE instance: the History popover, the pinned banner, the View
+    /// menu's History items, and the revision-pin wiring below all drive
+    /// the same `pinnedRef`/`popoverPresented` paths.
+    @State private var historyModel: HistoryModel
 
     init() {
         let config = AppConfig()
         let model = AppModel(config: config)
         _appModel = State(initialValue: model)
+        // M2.12: created BEFORE the fetch models — its `pinnedRef` is the
+        // revision pin every document-backed read carries (each fetch
+        // model consults it at fetch time, so pin/unpin/re-pin re-reads
+        // everywhere with zero per-call-site discipline), and AppModel's
+        // revision comparison pauses while it reports pinned.
+        let history = HistoryModel(service: { model.service })
+        _historyModel = State(initialValue: history)
+        model.isRevisionComparisonPaused = { history.isPinned }
         _graphModel = State(initialValue: GraphModel(
             service: { model.service },
             semanticK: config.semanticK,
             persistSemanticK: { config.semanticK = $0 },
             distributionMethod: config.distributionMethod,
-            persistDistributionMethod: { config.distributionMethod = $0 }
+            persistDistributionMethod: { config.distributionMethod = $0 },
+            revisionRef: { history.pinnedRef }
         ))
-        _inspectorModel = State(initialValue: InspectorModel(service: { model.service }))
-        let library = LibraryModel(service: { model.service }, defaultDays: config.defaultDays)
+        _inspectorModel = State(initialValue: InspectorModel(
+            service: { model.service },
+            revisionRef: { history.pinnedRef }
+        ))
+        let library = LibraryModel(
+            service: { model.service },
+            defaultDays: config.defaultDays,
+            revisionRef: { history.pinnedRef }
+        )
         #if canImport(AppKit)
         // FR-10: the production save panel (spec §6.2 MarkdownExport).
         library.savePanelPresenter = WorkstreamSavePanel.present
@@ -42,7 +63,7 @@ struct AglogApp: App {
         // M2.8 evidence pass: the FIRST line of every log session identifies
         // the binary that produced it — no stale-bundle ambiguity ever again.
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        AglogTrace.event("launch", "version=\(version)", "pass=M2.11-distribution-refit")
+        AglogTrace.event("launch", "version=\(version)", "pass=M2.12-revision-history")
     }
 
     var body: some Scene {
@@ -52,6 +73,7 @@ struct AglogApp: App {
                 .environment(graphModel)
                 .environment(inspectorModel)
                 .environment(libraryModel)
+                .environment(historyModel)
         }
         // M2.10 (user-directed 2026-12-02): the window's MINIMUM WIDTH is
         // enforced by the documented pair — the content root's
@@ -64,7 +86,7 @@ struct AglogApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(width: 1280, height: 800)
         .commands {
-            AglogCommands(model: graphModel, library: libraryModel)
+            AglogCommands(model: graphModel, library: libraryModel, history: historyModel, config: appModel.config)
         }
         // M2.6 Tier 3 — the pop-out inspector panel (plan Task 21 Step 2c):
         // a UTILITY PANEL studying the SAME selection as the docked column
@@ -249,6 +271,14 @@ private struct AglogCommands: Commands {
     /// M3: the library model — the File menu's ⌘E export drives the SAME
     /// path as the timeline toolbar button (one source of truth).
     let library: LibraryModel
+    /// M2.12: the History model — the View menu's History… opens the SAME
+    /// popover as the toolbar button, and Return to Latest drives the SAME
+    /// unpin path as the pinned banner (one source of truth).
+    let history: HistoryModel
+    /// M2.12: the persisted live-update interval — the View menu's
+    /// Live Updates picker drives the SAME `AppConfig.updateInterval`
+    /// stored property as the Settings picker (ONE model path).
+    let config: AppConfig
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
@@ -376,7 +406,51 @@ private struct AglogCommands: Commands {
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
             .disabled(!hasPayload)
+
+            Divider()
+
+            // M2.12 (plan Step 2f — USER-DIRECTED: "Control of the update
+            // interval may also be useful"): the Live Updates cadence —
+            // checkmark state via the inline Picker; the SAME
+            // `AppConfig.updateInterval` stored property the Settings
+            // picker drives (ONE model path). Auto = the existing
+            // healthy-cadence poll; Off pauses revision comparison only
+            // (connection health polling continues).
+            Menu("Live Updates") {
+                Picker("Live Updates", selection: liveUpdatesBinding) {
+                    ForEach(UpdateInterval.allCases, id: \.self) { interval in
+                        Text(interval.title).tag(interval)
+                    }
+                }
+            }
+            // M2.12 (plan Step 2f — USER-DIRECTED: "a mechanism where I can
+            // choose a specific revision to look at"): History… opens the
+            // revision-list popover (the SAME `popoverPresented` state the
+            // toolbar's History button drives — the menu can only flip the
+            // state; the popover anchors at the toolbar button), and
+            // Return to Latest is the pinned mode's one-action exit —
+            // the SAME unpin path as the banner's button. Disabled
+            // honestly when not pinned (visible-but-greyed, never
+            // vanishing).
+            Button("History…") {
+                history.popoverPresented = true
+            }
+            .accessibilityIdentifier("menu.history")
+            Button("Return to Latest") {
+                history.returnToLatest()
+            }
+            .disabled(!history.isPinned)
+            .accessibilityIdentifier("menu.returnToLatest")
         }
+    }
+
+    /// The SAME live-update cadence path the Settings picker drives
+    /// (M2.12 — ONE model path: `AppConfig.updateInterval`).
+    private var liveUpdatesBinding: Binding<UpdateInterval> {
+        Binding(
+            get: { config.updateInterval },
+            set: { interval in config.updateInterval = interval }
+        )
     }
 
     /// The SAME grouping path the toolbar's Group-by menu drives.

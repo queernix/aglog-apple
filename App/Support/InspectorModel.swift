@@ -171,6 +171,10 @@ final class InspectorModel {
     typealias ServiceProvider = @MainActor () -> any AglogServicing
 
     private let service: ServiceProvider
+    /// M2.12: the revision pin every `/doc` read carries (`nil` = live) —
+    /// wired to `HistoryModel.pinnedRef` so drill-downs read at the commit
+    /// the user is viewing.
+    private let revisionRef: () -> String?
     private(set) var stack: [Entry] = []
     private(set) var phase: Phase = .nothingSelected
     /// The root selection currently driving the stack; `open(_:)` resets only on
@@ -179,8 +183,12 @@ final class InspectorModel {
     private(set) var rootID: String?
     private var lastAttemptedID: String?
 
-    init(service: @escaping ServiceProvider) {
+    init(
+        service: @escaping ServiceProvider,
+        revisionRef: @escaping () -> String? = { nil }
+    ) {
         self.service = service
+        self.revisionRef = revisionRef
     }
 
     var current: Entry? { stack.last }
@@ -224,7 +232,8 @@ final class InspectorModel {
         phase = .loading
         do {
             // One HTTP call, both representations: verbatim bytes + typed decode.
-            let raw = try await service().rawDocument(id: id)
+            // M2.12: the read carries the current revision pin.
+            let raw = try await service().rawDocument(id: id, ref: revisionRef())
             let document = try JSONDecoder().decode(AglogDocument.self, from: raw)
             stack.append(Entry(document: document, rawJSON: raw))
             phase = .populated
@@ -232,6 +241,28 @@ final class InspectorModel {
             // Keep the existing stack so in-progress navigation isn't lost
             // (FR-17: view state preserved on failure; Retry refetches).
             phase = .failed(AglogErrorDescription.describe(error))
+        }
+    }
+
+    /// M2.12 — history pin/unpin: re-resolve the drill-down STACK at the
+    /// CURRENT revision pin, in place. The stack's SHAPE survives (FR-17
+    /// view-state preservation); its CONTENT re-reads at the commit the
+    /// user is now viewing, and entries that do not exist at that commit
+    /// (created later than it) drop out — the honest historical answer.
+    /// No-op on an empty stack.
+    func refreshStack() async {
+        guard !stack.isEmpty else { return }
+        var refreshed: [Entry] = []
+        for entry in stack {
+            guard let raw = try? await service().rawDocument(id: entry.id, ref: revisionRef()),
+                  let document = try? JSONDecoder().decode(AglogDocument.self, from: raw)
+            else { continue } // absent at this commit — dropped
+            refreshed.append(Entry(document: document, rawJSON: raw))
+        }
+        guard !refreshed.isEmpty else { return } // every doc vanished: keep the old stack rather than blanking
+        stack = refreshed
+        if phase != .nothingSelected {
+            phase = .populated
         }
     }
 }

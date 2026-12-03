@@ -71,39 +71,63 @@ struct PreviewFixtureService: AglogServicing {
     func meta() async throws -> Meta {
         Meta(
             product: "aglog", version: "0.1.0", api: 1,
-            database: "admin/agentlog", up: true
+            database: "admin/agentlog", up: true,
+            revision: "q7x2v9m4k8t3w6y1c5r0b9d4f7h2j5ln"
         )
     }
 
-    func graph(days: Int?, project: String?) async throws -> GraphPayload {
+    func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload {
         GraphPayload(nodes: [], links: [])
     }
 
-    func document(id: String) async throws -> AglogDocument {
+    func document(id: String, ref: String?) async throws -> AglogDocument {
         timeline.knowledge.first { $0.id == id } ?? timeline.activities[0]
     }
 
-    func rawDocument(id: String) async throws -> Data {
+    func rawDocument(id: String, ref: String?) async throws -> Data {
         let doc = timeline.knowledge.first { $0.id == id } ?? timeline.activities[0]
         return Data("{\"@id\": \"\(doc.id)\", \"@type\": \"\(doc.type)\"}".utf8)
     }
 
-    func projects() async throws -> [ProjectSummary] {
+    func projects(ref: String?) async throws -> [ProjectSummary] {
         [ProjectSummary(id: "Project/xdmod", name: "xdmod")]
     }
 
-    func timeline(project: String, days: Int?) async throws -> Timeline {
+    func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline {
         timeline
     }
 
-    func workstream(project: String, days: Int?) async throws -> Data {
+    func workstream(project: String, days: Int?, ref: String?) async throws -> Data {
         Data("# Workstream: xdmod\n".utf8)
     }
 
-    func review(days: Int?) async throws -> ReviewReport {
+    func review(days: Int?, ref: String?) async throws -> ReviewReport {
         // Previews never reach the Review destination (M4); a stub error is
         // more honest than fake findings.
         throw AglogAPIError(code: .serverError, message: "review is unavailable in previews", httpStatusCode: 500)
+    }
+
+    func revisions(limit: Int?) async throws -> [RevisionInfo] {
+        [
+            RevisionInfo(
+                id: "q7x2v9m4k8t3w6y1c5r0b9d4f7h2j5ln",
+                timestamp: "2026-11-30T12:00:00Z",
+                author: "aglog",
+                message: "review findings over the fixture corpus"
+            ),
+            RevisionInfo(
+                id: "n4c8b2v6x9q3t7w5y1r0d4f8h2j6l5zn",
+                timestamp: "2026-11-30T11:58:00Z",
+                author: "hermes",
+                message: "log fixture corpus (activities, knowledge, artifacts)"
+            ),
+            RevisionInfo(
+                id: "a1d5g9j3m7p1s4v8x2z6c0e4i8k2m6yn",
+                timestamp: "2026-11-30T11:55:00Z",
+                author: "aglog",
+                message: "apply agentlog schema"
+            ),
+        ]
     }
 
     func cluster(k: Int?) async throws -> ClusterResponse {

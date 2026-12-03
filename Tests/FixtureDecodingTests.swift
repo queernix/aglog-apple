@@ -14,6 +14,38 @@ struct FixtureDecodingTests {
         #expect(meta.api == 1)
         #expect(meta.database == "admin/agentlog")
         #expect(meta.isUp == true)
+        // M2.12: the head commit id — the change signal for revision-aware
+        // live updates (spec §3.2), self-consistent with revisions.json's
+        // first row (the fixture's normative invariant).
+        #expect(meta.revision == "q7x2v9m4k8t3w6y1c5r0b9d4f7h2j5ln")
+        let revisions = try Fixtures.decode([RevisionInfo].self, from: "revisions.json")
+        #expect(meta.revision == revisions.first?.id,
+                "meta.revision is head — the newest revisions.json row")
+    }
+
+    @Test func revisionsFixtureDecodesNewestFirst() throws {
+        let revisions = try Fixtures.decode([RevisionInfo].self, from: "revisions.json")
+        #expect(revisions.count == 3)
+        // Newest-first: timestamps descending (spec §3.2 — deterministic).
+        let timestamps = revisions.map(\.timestamp)
+        #expect(timestamps == timestamps.sorted(by: >))
+        // Field shapes, verbatim.
+        #expect(revisions[0].id == "q7x2v9m4k8t3w6y1c5r0b9d4f7h2j5ln")
+        #expect(revisions[0].timestamp == "2026-11-30T12:00:00Z")
+        #expect(revisions[0].author == "aglog")
+        #expect(revisions[0].message == "review findings over the fixture corpus")
+        #expect(revisions[1].author == "hermes")
+        #expect(revisions.allSatisfy { !$0.id.isEmpty && !$0.message.isEmpty })
+    }
+
+    @Test func metaToleratesAPreRevisionServer() throws {
+        // Spec §3.1: servers add fields only additively — a pre-M2.12
+        // server omits `revision` entirely; that is "no signal" (empty),
+        // never a decode failure.
+        let legacy = #"{"product":"aglog","version":"0.1.0","api":1,"database":"admin/agentlog","up":true}"#
+        let meta = try JSONDecoder().decode(Meta.self, from: Data(legacy.utf8))
+        #expect(meta.isUp)
+        #expect(meta.revision == "")
     }
 
     @Test func graphFixtureDecodesAllEightNodeTypesAndAllFourteenRels() throws {

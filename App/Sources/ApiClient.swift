@@ -28,41 +28,48 @@ public final class ApiClient: AglogServicing {
         try await get("meta")
     }
 
-    public func graph(days: Int?, project: String?) async throws -> GraphPayload {
+    public func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload {
         try await get("graph", query: [
             ("days", days.map(String.init)),
             ("project", project),
+            ("ref", ref),
         ])
     }
 
-    public func document(id: String) async throws -> AglogDocument {
-        try await get("doc", query: [("id", id)])
+    public func document(id: String, ref: String?) async throws -> AglogDocument {
+        try await get("doc", query: [("id", id), ("ref", ref)])
     }
 
-    public func rawDocument(id: String) async throws -> Data {
-        try await getData("doc", query: [("id", id)])
+    public func rawDocument(id: String, ref: String?) async throws -> Data {
+        try await getData("doc", query: [("id", id), ("ref", ref)])
     }
 
-    public func projects() async throws -> [ProjectSummary] {
-        try await get("projects")
+    public func projects(ref: String?) async throws -> [ProjectSummary] {
+        try await get("projects", query: [("ref", ref)])
     }
 
-    public func timeline(project: String, days: Int?) async throws -> Timeline {
+    public func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline {
         try await get("timeline", query: [
             ("days", days.map(String.init)),
             ("project", project),
+            ("ref", ref),
         ])
     }
 
-    public func workstream(project: String, days: Int?) async throws -> Data {
+    public func workstream(project: String, days: Int?, ref: String?) async throws -> Data {
         try await getData("workstream", query: [
             ("days", days.map(String.init)),
             ("project", project),
+            ("ref", ref),
         ])
     }
 
-    public func review(days: Int?) async throws -> ReviewReport {
-        try await get("review", query: [("days", days.map(String.init))])
+    public func review(days: Int?, ref: String?) async throws -> ReviewReport {
+        try await get("review", query: [("days", days.map(String.init)), ("ref", ref)])
+    }
+
+    public func revisions(limit: Int?) async throws -> [RevisionInfo] {
+        try await get("revisions", query: [("limit", limit.map(String.init))])
     }
 
     public func cluster(k: Int?) async throws -> ClusterResponse {
@@ -102,8 +109,13 @@ public final class ApiClient: AglogServicing {
         ) else {
             throw URLError(.badURL)
         }
+        // M2.12: empty values drop alongside nil — the spec's "omitted (or
+        // empty) = head" for `ref` (an empty ref must never become
+        // `?ref=%20`-style noise), and no other parameter ever legitimately
+        // sends an empty string.
         let queryItems = query.compactMap { name, value -> URLQueryItem? in
-            value.map { URLQueryItem(name: name, value: $0) }
+            guard let value, !value.isEmpty else { return nil }
+            return URLQueryItem(name: name, value: value)
         }
         if !queryItems.isEmpty { components.queryItems = queryItems }
 

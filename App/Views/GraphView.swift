@@ -1152,13 +1152,9 @@ struct GraphView: View {
                 PasteboardWriter.copy(id)
             case .copyJSON:
                 guard let id else { return }
-                Task { @MainActor in
-                    // The FR-21 mechanism: the verbatim `/doc` payload bytes,
-                    // exactly what the inspector's Copy JSON ships.
-                    if let raw = try? await appModel.service.rawDocument(id: id) {
-                        PasteboardWriter.copy(String(decoding: raw, as: UTF8.self))
-                    }
-                }
+                // M2.12: through the model's seam — the verbatim `/doc`
+                // payload at the revision the user is viewing.
+                Task { await model.copyRawJSON(for: id) }
             case .recenterHere:
                 guard let id else { return }
                 if let position = model.position(of: id) {

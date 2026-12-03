@@ -337,7 +337,7 @@ private struct KnowledgeRow: View {
 // MARK: - Concept / document detail popover (chips + dangling supersedes)
 
 private struct DocumentPopover: View {
-    @Environment(AppModel.self) private var appModel
+    @Environment(LibraryModel.self) private var library
     let id: String
     let isSupersedes: Bool
     let onShowInGraph: (_ id: String) -> Void
@@ -395,7 +395,10 @@ private struct DocumentPopover: View {
         .frame(width: 300)
         .task {
             do {
-                document = try await appModel.service.document(id: id)
+                // M2.12: through the library model's seam — the read carries
+                // the current revision pin (no view can read at head while a
+                // revision is pinned by accident).
+                document = try await library.document(id: id)
                 failed = false
             } catch {
                 failed = true

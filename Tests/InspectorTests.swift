@@ -17,7 +17,7 @@ struct InspectorTests {
         private(set) var requestedIDs: [String] = []
         var failure: Error?
 
-        func rawDocument(id: String) async throws -> Data {
+        func rawDocument(id: String, ref: String?) async throws -> Data {
             requestedIDs.append(id)
             if let failure { throw failure }
             return Data("""
@@ -29,23 +29,24 @@ struct InspectorTests {
             try Fixtures.decode(Meta.self, from: "meta.json")
         }
 
-        func graph(days: Int?, project: String?) async throws -> GraphPayload {
+        func revisions(limit: Int?) async throws -> [RevisionInfo] { [] }
+        func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload {
             try Fixtures.decode(GraphPayload.self, from: "graph.json")
         }
 
-        func document(id: String) async throws -> AglogDocument {
-            try JSONDecoder().decode(AglogDocument.self, from: try await rawDocument(id: id))
+        func document(id: String, ref: String?) async throws -> AglogDocument {
+            try JSONDecoder().decode(AglogDocument.self, from: try await rawDocument(id: id, ref: ref))
         }
 
-        func projects() async throws -> [ProjectSummary] { [] }
+        func projects(ref: String?) async throws -> [ProjectSummary] { [] }
 
-        func timeline(project: String, days: Int?) async throws -> Timeline {
+        func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline {
             try Fixtures.decode(Timeline.self, from: "timeline.json")
         }
 
-        func workstream(project: String, days: Int?) async throws -> Data { Data() }
+        func workstream(project: String, days: Int?, ref: String?) async throws -> Data { Data() }
 
-        func review(days: Int?) async throws -> ReviewReport {
+        func review(days: Int?, ref: String?) async throws -> ReviewReport {
             try Fixtures.decode(ReviewReport.self, from: "review.json")
         }
 

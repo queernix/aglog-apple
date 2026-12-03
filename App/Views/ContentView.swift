@@ -81,6 +81,11 @@ struct ContentView: View {
     /// created by `AglogApp` — the sidebar, both Library views, the timeline
     /// toolbar button, and the File-menu ⌘E command all drive the same paths.
     @Environment(LibraryModel.self) private var libraryModel
+    /// M2.12 history (plan Step 2f): the revision list + pinned-mode state.
+    /// `HistoryModel.pinnedRef` is the single revision pin every
+    /// document-backed read consults (wired into the fetch models by
+    /// `AglogApp`); ContentView observes it to refetch in place.
+    @Environment(HistoryModel.self) private var historyModel
     /// Tier 3 (M2.6): opens/focuses the pop-out inspector panel; wired into
     /// `graphModel.openInspectorPanel` so the View menu and context menus
     /// (which cannot reach this environment) drive the same path.
@@ -90,6 +95,13 @@ struct ContentView: View {
     /// Guard for the transient export-confirmation timer (a newer success
     /// must never be dismissed by an older timer).
     @State private var exportConfirmationEpoch = 0
+    /// M2.12: the transient live-update notice ("Updated — latest revision
+    /// …") shown after a poll-detected revision change refreshed the active
+    /// view. The epoch guards its 4 s auto-dismiss the same way the export
+    /// confirmation's does (a newer refresh must never be dismissed by an
+    /// older timer; pinning dismisses outright).
+    @State private var updatedNotice: String?
+    @State private var updatedNoticeEpoch = 0
 
     /// The inspector toggle's transaction spring, tuned to the panel's
     /// NATIVE slide (see the `.animation` comment for the derivation):
@@ -119,6 +131,8 @@ struct ContentView: View {
         // number. Below what this window can offer, the search field
         // degrades to a button instead of being dropped (GraphView).
         VStack(spacing: 0) {
+            historyBanner
+            updatedNoticeBanner
             exportBanner
             splitView
         }
@@ -166,6 +180,121 @@ struct ContentView: View {
                 libraryModel.dismissExportConfirmation()
             }
         }
+        // M2.12 FR-17 REVISION POLLING (plan Step 2f): the /meta loop
+        // detected a head-revision change — re-fetch the ACTIVE view's
+        // payload IN PLACE (zoom/pan/grouping/search/filters preserved, no
+        // auto-fit) plus the projects list (a commit may add/rename a
+        // project), and show the subtle transient notice — ONLY when the
+        // refresh actually landed; a failed refresh surfaces through its
+        // own established error state, and an "Updated" notice over a
+        // failure banner would lie. Never fires while pinned (comparison
+        // paused) or with the interval Off.
+        .onChange(of: appModel.revisionEpoch) { _, _ in
+            guard let revision = appModel.latestRevision else { return }
+            Task { @MainActor in
+                let refreshed = await refreshActiveView(source: "live-refresh")
+                await libraryModel.loadProjects(preservingPhase: true)
+                if refreshed {
+                    showUpdatedNotice(for: revision)
+                }
+            }
+        }
+        // M2.12 HISTORY PIN (plan Step 2f): pinning, re-pinning, or
+        // returning to latest switches the revision EVERY document-backed
+        // read carries (the fetch models read HistoryModel.pinnedRef at
+        // fetch time), so every surface re-reads at the new ref — the
+        // active view, the projects dropdown, the shared timeline, and
+        // the inspector's drill-down stack (shape preserved, content
+        // re-resolved; entries absent at the commit drop out).
+        .onChange(of: historyModel.pinnedRef) { _, _ in
+            dismissUpdatedNotice()
+            Task {
+                await refreshActiveView(source: "history")
+                await libraryModel.loadProjects(preservingPhase: true)
+                if libraryModel.hasSelectedProject {
+                    await libraryModel.loadTimeline(preservingPhase: true)
+                }
+                await inspectorModel.refreshStack()
+            }
+        }
+    }
+
+    /// M2.12: the ACTIVE view's in-place refresh — the one path both the
+    /// live-update revision change and the history pin/unpin drive. The
+    /// graph keeps its picture on screen (no loading skeleton); the other
+    /// destinations refresh through their own models the same way. Review
+    /// is the M4 placeholder (nothing to refresh). Returns whether the
+    /// active view's refresh LANDED (the notice gating; failures surface
+    /// through their own error states).
+    private func refreshActiveView(source: String) async -> Bool {
+        switch destination {
+        case .graph:
+            await graphModel.refreshInPlace(source: source)
+            if case .failed = graphModel.phase { return false }
+            return true
+        case .timeline, .knowledge:
+            guard libraryModel.hasSelectedProject else { return true }
+            await libraryModel.loadTimeline(preservingPhase: true)
+            if case .failed = libraryModel.timelinePhase { return false }
+            return true
+        case .review, nil:
+            return true
+        }
+    }
+
+    // MARK: - M2.12 history + live-update banners (app-level surfaces; the
+    // export banner's siblings in the one defined stack — nothing z-fights)
+
+    /// The persistent pinned-mode banner: "Viewing history — <short id>
+    /// (<timestamp> UTC)" with the ONE-ACTION exit (Return to Latest).
+    /// Rides the existing StateBanner machinery (copyable text included).
+    @ViewBuilder
+    private var historyBanner: some View {
+        if let text = historyModel.pinnedBannerText {
+            StateBanner(
+                icon: "clock.arrow.circlepath",
+                text: text,
+                actionTitle: "Return to Latest"
+            ) {
+                historyModel.returnToLatest()
+            }
+            .padding(.top, 8)
+            .accessibilityIdentifier("banner.historyPinned")
+        }
+    }
+
+    /// The transient live-update notice: subtle, auto-dismissing (4 s,
+    /// epoch-guarded), dismissed outright by a history pin (the two modes
+    /// never coexist on screen).
+    @ViewBuilder
+    private var updatedNoticeBanner: some View {
+        if let text = updatedNotice {
+            StateBanner(
+                icon: "arrow.triangle.2.circlepath",
+                text: text,
+                actionTitle: "Dismiss"
+            ) {
+                dismissUpdatedNotice()
+            }
+            .padding(.top, 8)
+            .accessibilityIdentifier("banner.updatedNotice")
+        }
+    }
+
+    private func showUpdatedNotice(for revision: String) {
+        updatedNotice = HistoryBanner.updatedNoticeText(forRevision: revision)
+        updatedNoticeEpoch += 1
+        let epoch = updatedNoticeEpoch
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard epoch == updatedNoticeEpoch else { return }
+            updatedNotice = nil
+        }
+    }
+
+    private func dismissUpdatedNotice() {
+        updatedNoticeEpoch += 1 // invalidate any in-flight auto-dismiss
+        updatedNotice = nil
     }
 
     private var splitView: some View {
@@ -193,6 +322,34 @@ struct ContentView: View {
                 .toolbar {
                     ToolbarItem(placement: .navigation) {
                         DatasetMenu()
+                    }
+                    // M2.12 HISTORY (plan Step 2f): the History affordance on
+                    // EVERY destination (history pins the whole dataset
+                    // view, not just the graph) — the toolbar button that
+                    // anchors the revision-list popover. The View menu's
+                    // "History…" opens the SAME popover through
+                    // HistoryModel.popoverPresented (one source of truth;
+                    // the commands cannot reach this environment). The
+                    // pinned state shows in the button's icon so the mode is
+                    // visible at the affordance, not only in the banner.
+                    ToolbarItem(placement: .navigation) {
+                        @Bindable var history = historyModel
+                        return Button {
+                            history.popoverPresented.toggle()
+                        } label: {
+                            Label(
+                                "History",
+                                systemImage: history.isPinned
+                                    ? "clock.badge.checkmark"
+                                    : "clock.arrow.circlepath"
+                            )
+                        }
+                        .accessibilityLabel(history.isPinned ? "History — viewing a pinned revision" : "History")
+                        .help("Browse the revision history and pin the view to a specific revision")
+                        .accessibilityIdentifier("toolbar.history")
+                        .popover(isPresented: $history.popoverPresented) {
+                            HistoryPopover()
+                        }
                     }
                 }
                 .background(
@@ -624,32 +781,39 @@ struct ContentView: View {
 #Preview {
     let service = PreviewFixtureService()
     let model = AppModel(config: AppConfig(), clientFactory: { _ in service })
-    let library = LibraryModel(service: { model.service })
+    let history = HistoryModel(service: { model.service })
+    let library = LibraryModel(service: { model.service }, revisionRef: { history.pinnedRef })
     return ContentView()
         .environment(model)
-        .environment(GraphModel(service: { model.service }))
+        .environment(GraphModel(service: { model.service }, revisionRef: { history.pinnedRef }))
         .environment(library)
+        .environment(InspectorModel(service: { model.service }, revisionRef: { history.pinnedRef }))
+        .environment(history)
 }
 
 #Preview("Disconnected") {
     let model = AppModel(config: AppConfig(), clientFactory: { _ in UnreachablePreviewService() })
-    let library = LibraryModel(service: { model.service })
+    let history = HistoryModel(service: { model.service })
+    let library = LibraryModel(service: { model.service }, revisionRef: { history.pinnedRef })
     return ContentView()
         .environment(model)
-        .environment(GraphModel(service: { model.service }))
+        .environment(GraphModel(service: { model.service }, revisionRef: { history.pinnedRef }))
         .environment(library)
+        .environment(InspectorModel(service: { model.service }, revisionRef: { history.pinnedRef }))
+        .environment(history)
 }
 
 /// Always-failing service for the disconnected-state preview.
 private struct UnreachablePreviewService: AglogServicing {
     func meta() async throws -> Meta { throw URLError(.cannotConnectToHost) }
-    func graph(days: Int?, project: String?) async throws -> GraphPayload { throw URLError(.cannotConnectToHost) }
-    func document(id: String) async throws -> AglogDocument { throw URLError(.cannotConnectToHost) }
-    func rawDocument(id: String) async throws -> Data { throw URLError(.cannotConnectToHost) }
-    func projects() async throws -> [ProjectSummary] { throw URLError(.cannotConnectToHost) }
-    func timeline(project: String, days: Int?) async throws -> Timeline { throw URLError(.cannotConnectToHost) }
-    func workstream(project: String, days: Int?) async throws -> Data { throw URLError(.cannotConnectToHost) }
-    func review(days: Int?) async throws -> ReviewReport { throw URLError(.cannotConnectToHost) }
+    func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload { throw URLError(.cannotConnectToHost) }
+    func document(id: String, ref: String?) async throws -> AglogDocument { throw URLError(.cannotConnectToHost) }
+    func rawDocument(id: String, ref: String?) async throws -> Data { throw URLError(.cannotConnectToHost) }
+    func projects(ref: String?) async throws -> [ProjectSummary] { throw URLError(.cannotConnectToHost) }
+    func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline { throw URLError(.cannotConnectToHost) }
+    func workstream(project: String, days: Int?, ref: String?) async throws -> Data { throw URLError(.cannotConnectToHost) }
+    func review(days: Int?, ref: String?) async throws -> ReviewReport { throw URLError(.cannotConnectToHost) }
+    func revisions(limit: Int?) async throws -> [RevisionInfo] { throw URLError(.cannotConnectToHost) }
     func cluster(k: Int?) async throws -> ClusterResponse { throw URLError(.cannotConnectToHost) }
     func link(_ request: LinkRequest) async throws -> LinkResponse { throw URLError(.cannotConnectToHost) }
 }

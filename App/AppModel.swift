@@ -31,9 +31,29 @@ final class AppModel {
     private let clientFactory: @MainActor (AppConfig) -> any AglogServicing
     private var client: any AglogServicing
 
-    // FR-17 backoff parameters (seconds).
-    private let minimumPollInterval: TimeInterval = 5
-    private let maximumPollInterval: TimeInterval = 30
+    // FR-17 healthy-cadence bounds (5 s connected; doubling backoff capped
+    // at 30 s while down) — resolved per iteration by `nextPollInterval`
+    // (M2.12: shared with the persisted update-interval setting).
+
+    // MARK: M2.12 — revision-aware live updates (FR-17 extension)
+
+    /// The revision-comparison state machine (pure value; see
+    /// `RevisionTracker` for the paused/empty/baseline semantics).
+    private var revisionTracker = RevisionTracker()
+
+    /// Bumped on each poll-detected head-revision CHANGE (live mode only —
+    /// pinned mode and interval Off pause comparison; connection health
+    /// polling is unaffected). The view layer observes this to refetch the
+    /// active view in place and show the transient "Updated" notice.
+    private(set) var revisionEpoch = 0
+
+    /// The revision the last change event carried (for the notice's short id).
+    private(set) var latestRevision: String?
+
+    /// Wired by the app to HistoryModel: true while a revision is pinned —
+    /// comparison pauses (pinned reads are static by design; the explicit
+    /// Return to Latest refreshes at head). Connection polling CONTINUES.
+    var isRevisionComparisonPaused: (() -> Bool)?
 
     init(
         config: AppConfig,
@@ -76,6 +96,7 @@ final class AppModel {
             meta = m
             state = .connected
             lastError = nil
+            observeRevision(m.revision)
         } catch {
             meta = nil
             state = .disconnected
@@ -83,13 +104,54 @@ final class AppModel {
         }
     }
 
+    /// M2.12: one poll's revision comparison. Gating (all of it): interval
+    /// Off pauses comparison; pinned mode pauses comparison (the
+    /// `isRevisionComparisonPaused` wiring). A CHANGE bumps `revisionEpoch`
+    /// — the view layer's signal to refetch the active view in place.
+    private func observeRevision(_ revision: String) {
+        let comparisonEnabled = config.updateInterval.comparesRevisions
+            && !(isRevisionComparisonPaused?() ?? false)
+        switch revisionTracker.observe(revision, comparisonEnabled: comparisonEnabled) {
+        case .changed(let from, let to):
+            latestRevision = to
+            revisionEpoch += 1
+            AglogTrace.event("revision_change", "from=\(from)", "to=\(to)")
+        case .baseline, .none:
+            break
+        }
+    }
+
+    /// The next poll's sleep, per the persisted update-interval setting
+    /// (pure + unit-tested): Auto/Off keep the shipped healthy-cadence loop
+    /// (5 s connected, doubling backoff to the 30 s cap while down — Off
+    /// only pauses revision COMPARISON, never health polling); the fixed
+    /// cadences ignore backoff entirely (the user chose how often to look).
+    static func nextPollInterval(
+        setting: UpdateInterval,
+        connected: Bool,
+        previous: TimeInterval
+    ) -> TimeInterval {
+        if let fixed = setting.fixedInterval {
+            return fixed
+        }
+        return connected
+            ? 5
+            : min(previous * 2, 30)
+    }
+
     /// The persistent poll loop (FR-17): ≥ 5 s interval, backoff doubling to 30 s while
     /// down. Intended to run inside a SwiftUI `.task` so cancellation is structured.
+    /// M2.12: the interval honors the persisted `updateInterval` setting
+    /// (see `nextPollInterval`).
     func run() async {
-        var interval = minimumPollInterval
+        var interval: TimeInterval = 5
         while !Task.isCancelled {
             await probeOnce()
-            interval = state == .connected ? minimumPollInterval : min(interval * 2, maximumPollInterval)
+            interval = Self.nextPollInterval(
+                setting: config.updateInterval,
+                connected: state == .connected,
+                previous: interval
+            )
             try? await Task.sleep(for: .seconds(interval))
         }
     }
@@ -114,7 +176,7 @@ final class AppModel {
 
     func refreshGraphSummary() async {
         do {
-            let graph = try await client.graph(days: config.defaultDays, project: nil)
+            let graph = try await client.graph(days: config.defaultDays, project: nil, ref: nil)
             graphNodeCount = graph.nodes.count
             graphLinkCount = graph.links.count
             graphFetchError = nil

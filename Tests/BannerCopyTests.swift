@@ -57,13 +57,14 @@ struct BannerCopyTests {
     @Test func disconnectBannerPayloadEqualsAppModelLastError() async {
         struct DownService: AglogServicing {
             func meta() async throws -> Meta { throw URLError(.cannotConnectToHost) }
-            func graph(days: Int?, project: String?) async throws -> GraphPayload { throw URLError(.cannotConnectToHost) }
-            func document(id: String) async throws -> AglogDocument { throw URLError(.cannotConnectToHost) }
-            func rawDocument(id: String) async throws -> Data { throw URLError(.cannotConnectToHost) }
-            func projects() async throws -> [ProjectSummary] { throw URLError(.cannotConnectToHost) }
-            func timeline(project: String, days: Int?) async throws -> Timeline { throw URLError(.cannotConnectToHost) }
-            func workstream(project: String, days: Int?) async throws -> Data { throw URLError(.cannotConnectToHost) }
-            func review(days: Int?) async throws -> ReviewReport { throw URLError(.cannotConnectToHost) }
+            func revisions(limit: Int?) async throws -> [RevisionInfo] { [] }
+            func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload { throw URLError(.cannotConnectToHost) }
+            func document(id: String, ref: String?) async throws -> AglogDocument { throw URLError(.cannotConnectToHost) }
+            func rawDocument(id: String, ref: String?) async throws -> Data { throw URLError(.cannotConnectToHost) }
+            func projects(ref: String?) async throws -> [ProjectSummary] { throw URLError(.cannotConnectToHost) }
+            func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline { throw URLError(.cannotConnectToHost) }
+            func workstream(project: String, days: Int?, ref: String?) async throws -> Data { throw URLError(.cannotConnectToHost) }
+            func review(days: Int?, ref: String?) async throws -> ReviewReport { throw URLError(.cannotConnectToHost) }
             func cluster(k: Int?) async throws -> ClusterResponse { throw URLError(.cannotConnectToHost) }
             func link(_ request: LinkRequest) async throws -> LinkResponse { throw URLError(.cannotConnectToHost) }
         }

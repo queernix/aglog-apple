@@ -23,6 +23,7 @@ public struct Meta: Decodable, Hashable, Sendable {
     private let _api: Int
     private let _database: String
     private let _up: Bool
+    private let _revision: String
 
     public var product: String { _product }
     public var version: String { _version }
@@ -31,14 +32,23 @@ public struct Meta: Decodable, Hashable, Sendable {
     public var database: String { _database }
     public var isUp: Bool { _up }
 
+    /// The head TerminusDB commit id (M2.12, spec §3.2) — the change signal
+    /// for revision-aware live updates: clients compare revisions across
+    /// FR-17 polls and refetch the active view on change. Empty string when
+    /// the log is unreadable or the database has no commits yet (`up: false`
+    /// in the same payload already carries the outage). Tolerates a
+    /// pre-M2.12 server that omits the field (decodes as empty — no signal).
+    public var revision: String { _revision }
+
     /// Internal initializer (spec §6.5: internal init, private fields) —
     /// fixture-shaped preview services build values without a server.
-    init(product: String, version: String, api: Int, database: String, up: Bool) {
+    init(product: String, version: String, api: Int, database: String, up: Bool, revision: String = "") {
         self._product = product
         self._version = version
         self._api = api
         self._database = database
         self._up = up
+        self._revision = revision
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -47,6 +57,53 @@ public struct Meta: Decodable, Hashable, Sendable {
         case _api = "api"
         case _database = "database"
         case _up = "up"
+        case _revision = "revision"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        _product = try container.decode(String.self, forKey: ._product)
+        _version = try container.decode(String.self, forKey: ._version)
+        _api = try container.decode(Int.self, forKey: ._api)
+        _database = try container.decode(String.self, forKey: ._database)
+        _up = try container.decode(Bool.self, forKey: ._up)
+        // Additive M2.12 field: a pre-M2.12 server omits it — "no revision
+        // signal", not a decode failure (spec §3.1: servers add additively).
+        _revision = try container.decodeIfPresent(String.self, forKey: ._revision) ?? ""
+    }
+}
+
+// MARK: - Revisions (GET /api/v1/revisions — spec §3.2, M2.12)
+
+/// One entry of `GET /api/v1/revisions?limit=N` — recent commits,
+/// newest-first. `id` is a valid `ref` for the revision-pinned reads;
+/// `timestamp` is RFC 3339 UTC (kept verbatim as a string, per the module's
+/// timestamp convention).
+public struct RevisionInfo: Decodable, Hashable, Sendable {
+    private let _id: String
+    private let _timestamp: String
+    private let _author: String
+    private let _message: String
+
+    public var id: String { _id }
+    /// RFC 3339 UTC timestamp, verbatim from the wire.
+    public var timestamp: String { _timestamp }
+    public var author: String { _author }
+    public var message: String { _message }
+
+    /// Internal initializer (spec §6.5: internal init, private fields).
+    init(id: String, timestamp: String, author: String, message: String) {
+        self._id = id
+        self._timestamp = timestamp
+        self._author = author
+        self._message = message
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case _id = "id"
+        case _timestamp = "timestamp"
+        case _author = "author"
+        case _message = "message"
     }
 }
 

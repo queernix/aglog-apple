@@ -51,6 +51,12 @@ final class LibraryModel {
 
     private let service: @MainActor () -> any AglogServicing
 
+    /// M2.12: the revision pin every document-backed fetch carries (`nil` =
+    /// live/head) — wired by the app to `HistoryModel.pinnedRef`, so the
+    /// projects list, the shared timeline payload, and the workstream
+    /// export all read at the commit the user is viewing.
+    private let revisionRef: () -> String?
+
     private(set) var projects: [ProjectSummary] = []
     private(set) var projectsPhase: ProjectsPhase = .loading
     private(set) var selectedProjectID: String?
@@ -75,8 +81,13 @@ final class LibraryModel {
 
     // MARK: Init
 
-    init(service: @escaping @MainActor () -> any AglogServicing, defaultDays: Int = 0) {
+    init(
+        service: @escaping @MainActor () -> any AglogServicing,
+        defaultDays: Int = 0,
+        revisionRef: @escaping () -> String? = { nil }
+    ) {
         self.service = service
+        self.revisionRef = revisionRef
         switch defaultDays {
         case GraphFilters.DaysWindow.week.rawValue: self.daysWindow = .week
         case GraphFilters.DaysWindow.month.rawValue: self.daysWindow = .month
@@ -87,12 +98,17 @@ final class LibraryModel {
 
     // MARK: FR-1 — dynamic projects list
 
-    func loadProjects() async {
+    /// - Parameter preservingPhase: M2.12 in-place refresh — keep the current
+    ///   payload visible (no loading flip) while the fresh one is in flight;
+    ///   used by the live-update / history-pin refresh paths.
+    func loadProjects(preservingPhase: Bool = false) async {
         projectsGeneration += 1
         let generation = projectsGeneration
-        projectsPhase = .loading
+        if !(preservingPhase && !projects.isEmpty) {
+            projectsPhase = .loading
+        }
         do {
-            let fetched = try await service().projects()
+            let fetched = try await service().projects(ref: revisionRef())
             guard generation == projectsGeneration else { return }
             projects = fetched
             // A selection that vanished from the list (deleted project) clears.
@@ -134,7 +150,10 @@ final class LibraryModel {
         await loadTimeline()
     }
 
-    func loadTimeline() async {
+    /// - Parameter preservingPhase: M2.12 in-place refresh — keep the current
+    ///   timeline visible (no loading flip) while the fresh one is in flight;
+    ///   used by the live-update / history-pin refresh paths.
+    func loadTimeline(preservingPhase: Bool = false) async {
         guard let projectID = selectedProjectID else {
             timelineGeneration += 1 // supersede any in-flight fetch
             timeline = nil
@@ -143,9 +162,15 @@ final class LibraryModel {
         }
         timelineGeneration += 1
         let generation = timelineGeneration
-        timelinePhase = .loading
+        if !(preservingPhase && timeline != nil) {
+            timelinePhase = .loading
+        }
         do {
-            let payload = try await service().timeline(project: projectID, days: daysParameter)
+            let payload = try await service().timeline(
+                project: projectID,
+                days: daysParameter,
+                ref: revisionRef()
+            )
             guard generation == timelineGeneration else { return } // superseded
             timeline = payload
             timelinePhase = payload.activities.isEmpty ? .empty : .populated
@@ -192,6 +217,14 @@ final class LibraryModel {
         knowledgeEntries.first { $0.id == id }
     }
 
+    /// M2.12: one raw document, read at the CURRENT revision pin — the
+    /// seam the Knowledge view's detail popover fetches through (the model
+    /// owns the ref, so no view can accidentally read at head while a
+    /// revision is pinned).
+    func document(id: String) async throws -> AglogDocument {
+        try await service().document(id: id, ref: revisionRef())
+    }
+
     // MARK: Reveal (knowledge → timeline navigation)
 
     func reveal(activityID: String) {
@@ -213,7 +246,15 @@ final class LibraryModel {
         do {
             // The server's canonical markdown, VERBATIM — the client owns
             // nothing but the bytes (no transformation, FR-10 / spec §3.2).
-            let bytes = try await service().workstream(project: project.id, days: daysParameter)
+            // M2.12: the read carries the current revision pin — exporting
+            // a project's workstream AS OF the viewed revision is a
+            // legitimate historical export (a document-backed read that
+            // happens to land on disk).
+            let bytes = try await service().workstream(
+                project: project.id,
+                days: daysParameter,
+                ref: revisionRef()
+            )
             guard generation == exportGeneration else { return }
             guard let presenter = savePanelPresenter else {
                 exportPhase = .failed("No save dialog is available on this platform.")

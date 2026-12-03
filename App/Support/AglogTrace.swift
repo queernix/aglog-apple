@@ -74,6 +74,15 @@ import CoreGraphics
 ///                        localization instrument for the dead-rows report:
 ///                        a row click with no line = the click never
 ///                        reached the selection binding)
+/// - `revision_change`   — one per poll-detected head-revision change
+///                        (M2.12): `from=`/`to=` commit ids — the live
+///                        update's trigger, auditable next to the
+///                        `grouping_epoch src=live-refresh` fill it causes
+/// - `history_pin`       — entering/switching pinned mode (M2.12): the
+///                        pinned commit (`ref=`, `short=`, `ts=`); the
+///                        views' re-reads follow as `src=history` fills
+/// - `history_unpin`     — Return to Latest (M2.12): the abandoned commit
+///                        (`ref=`, `short=`)
 ///
 /// The debug-only variant writes; the release variant compiles to no-ops so
 /// call sites need no `#if DEBUG` guards of their own.

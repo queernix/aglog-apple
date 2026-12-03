@@ -58,6 +58,21 @@ private struct SettingsConfigForm: View {
                 }
                 .pickerStyle(.segmented)
             }
+            // M2.12 (plan Step 2f): the persisted live-update cadence — the
+            // SAME `AppConfig.updateInterval` the View-menu Live Updates
+            // picker drives (ONE model path; Settings persists it).
+            Section("Live updates") {
+                Picker("Interval", selection: $config.updateInterval) {
+                    ForEach(UpdateInterval.allCases, id: \.self) { interval in
+                        Text(interval.title).tag(interval)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings.updateInterval")
+                Text("How often the app checks for database changes. Auto polls every 5 s while connected (with reconnect backoff); Off freezes the data at what you see — the connection indicator keeps monitoring.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

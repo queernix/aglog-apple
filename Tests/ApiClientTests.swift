@@ -11,7 +11,7 @@ struct ApiClientTests {
         let request = try await Self.captureRequest(
             response: (200, Data(#"{"nodes": [], "links": []}"#.utf8))
         ) { client in
-            _ = try await client.graph(days: 7, project: "Project/xdmod")
+            _ = try await client.graph(days: 7, project: "Project/xdmod", ref: nil)
         }
         #expect(request.url?.path == "/api/v1/graph")
         let url = try #require(request.url)
@@ -30,7 +30,7 @@ struct ApiClientTests {
             token: " abc123 \n",
             response: (200, Data(#"{"nodes": [], "links": []}"#.utf8))
         ) { client in
-            _ = try await client.graph(days: nil, project: nil)
+            _ = try await client.graph(days: nil, project: nil, ref: nil)
         }
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer abc123")
     }
@@ -40,7 +40,7 @@ struct ApiClientTests {
             token: nil,
             response: (200, Data(#"{"nodes": [], "links": []}"#.utf8))
         ) { client in
-            _ = try await client.graph(days: nil, project: nil)
+            _ = try await client.graph(days: nil, project: nil, ref: nil)
         }
         let url = try #require(request.url)
         let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
@@ -52,7 +52,7 @@ struct ApiClientTests {
         let envelope = #"{"error": {"code": "not_found", "message": "Concept/missing not found"}}"#
         let client = Self.client(status: 404, body: envelope)
         do {
-            _ = try await client.document(id: "Concept/missing")
+            _ = try await client.document(id: "Concept/missing", ref: nil)
             Issue.record("Expected AglogAPIError")
         } catch let error as AglogAPIError {
             #expect(error.code == .notFound)
@@ -66,7 +66,7 @@ struct ApiClientTests {
         // Spec §3.1: unmatched paths return plain-text mux defaults clients MUST NOT rely on.
         let client = Self.client(status: 404, body: "404 page not found\n")
         await #expect(throws: AglogHTTPError.self) {
-            _ = try await client.document(id: "Concept/missing")
+            _ = try await client.document(id: "Concept/missing", ref: nil)
         }
     }
 
@@ -99,8 +99,78 @@ struct ApiClientTests {
     @Test func workstreamReturnsRawBytesUnchanged() async throws {
         let markdown = Data("# Workstream: xdmod\n\n_portal_\n".utf8)
         let client = Self.client(status: 200, body: markdown, contentType: "text/markdown; charset=utf-8")
-        let data = try await client.workstream(project: "Project/xdmod", days: nil)
+        let data = try await client.workstream(project: "Project/xdmod", days: nil, ref: nil)
         #expect(data == markdown)
+    }
+
+    // MARK: - M2.12 revision pinning (ref) + revisions
+
+    @Test func refPinsTheGraphReadAndOmittedOrEmptyMeansHead() async throws {
+        // Pinned: the ref rides the query (spec §3.2 *Revision pinning*).
+        let pinned = try await Self.captureRequest(
+            response: (200, Data(#"{"nodes": [], "links": []}"#.utf8))
+        ) { client in
+            _ = try await client.graph(days: nil, project: nil, ref: "commit123")
+        }
+        let pinnedURL = try #require(pinned.url)
+        var components = try #require(URLComponents(url: pinnedURL, resolvingAgainstBaseURL: false))
+        #expect(components.queryItems?.contains(URLQueryItem(name: "ref", value: "commit123")) == true)
+
+        // Omitted: no ref parameter at all (head — no behavior change).
+        let live = try await Self.captureRequest(
+            response: (200, Data(#"{"nodes": [], "links": []}"#.utf8))
+        ) { client in
+            _ = try await client.graph(days: nil, project: nil, ref: nil)
+        }
+        let liveURL = try #require(live.url)
+        components = try #require(URLComponents(url: liveURL, resolvingAgainstBaseURL: false))
+        #expect(components.queryItems?.contains { $0.name == "ref" } != true)
+
+        // EMPTY also means head (spec: "omitted (or empty) = head") — an
+        // empty ref must never reach the wire as noise.
+        let empty = try await Self.captureRequest(
+            response: (200, Data(#"{"nodes": [], "links": []}"#.utf8))
+        ) { client in
+            _ = try await client.graph(days: nil, project: nil, ref: "")
+        }
+        let emptyURL = try #require(empty.url)
+        components = try #require(URLComponents(url: emptyURL, resolvingAgainstBaseURL: false))
+        #expect(components.queryItems?.contains { $0.name == "ref" } != true)
+    }
+
+    @Test func unknownRefSurfacesTheNotFoundEnvelopeVerbatim() async throws {
+        // Spec §3.2: an unknown ref answers 404 not_found — never a
+        // silently degraded head read. The client maps the envelope.
+        let envelope = #"{"error": {"code": "not_found", "message": "ref nonexistent not found"}}"#
+        let client = Self.client(status: 404, body: envelope)
+        await #expect(throws: AglogAPIError.self) {
+            _ = try await client.graph(days: nil, project: nil, ref: "nonexistent")
+        }
+    }
+
+    @Test func revisionsRequestCarriesLimitAndDecodesTheList() async throws {
+        let payload = #"""
+        [ { "id": "q7x2v9m4k8t3w6y1c5r0b9d4f7h2j5ln", "timestamp": "2026-11-30T12:00:00Z",
+            "author": "aglog", "message": "review findings over the fixture corpus" } ]
+        """#
+        let request = try await Self.captureRequest(
+            response: (200, Data(payload.utf8))
+        ) { client in
+            _ = try await client.revisions(limit: 50)
+        }
+        #expect(request.url?.path == "/api/v1/revisions")
+        let revisionsURL = try #require(request.url)
+        let components = try #require(URLComponents(url: revisionsURL, resolvingAgainstBaseURL: false))
+        #expect(components.queryItems?.contains(URLQueryItem(name: "limit", value: "50")) == true)
+        // ...and the same request with nil omits the parameter (server default 50).
+        let omitted = try await Self.captureRequest(
+            response: (200, Data(payload.utf8))
+        ) { client in
+            _ = try await client.revisions(limit: nil)
+        }
+        let omittedURL = try #require(omitted.url)
+        let omittedComponents = try #require(URLComponents(url: omittedURL, resolvingAgainstBaseURL: false))
+        #expect(omittedComponents.queryItems?.contains { $0.name == "limit" } != true)
     }
 
     // MARK: - Harness

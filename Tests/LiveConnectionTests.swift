@@ -275,7 +275,7 @@ struct LiveConnectionTests {
             }
 
             // 3. graph → 200, typed nodes/links.
-            let graph = try await client.graph(days: nil, project: nil)
+            let graph = try await client.graph(days: nil, project: nil, ref: nil)
             let projectNode = graph.nodes.first { $0.id == "Project/aglog-apple-m1" }
             #expect(projectNode?.type == .project)
             #expect(graph.nodes.contains { $0.id == "Actor/hermes" })
@@ -288,7 +288,7 @@ struct LiveConnectionTests {
 
             // 3b. FR-6: the filtered re-query path — days + project parameters live
             // against a real server (M2 filter wiring).
-            let filtered = try await client.graph(days: 7, project: "Project/aglog-apple-m1")
+            let filtered = try await client.graph(days: 7, project: "Project/aglog-apple-m1", ref: nil)
             #expect(filtered.nodes.contains { $0.id == "Project/aglog-apple-m1" })
             #expect(filtered.nodes.count <= graph.nodes.count)
             evidence["GET /graph?days=7&project=…"] =
@@ -296,7 +296,7 @@ struct LiveConnectionTests {
 
             // 3c. FR-21: rawDocument returns the verbatim /doc payload; the typed
             // decode of the same bytes agrees.
-            let rawConcept = try await client.rawDocument(id: "Concept/sacct")
+            let rawConcept = try await client.rawDocument(id: "Concept/sacct", ref: nil)
             let typedFromRaw = try JSONDecoder().decode(AglogDocument.self, from: rawConcept)
             #expect(typedFromRaw.id == "Concept/sacct")
             #expect(typedFromRaw.label == "sacct")
@@ -305,19 +305,19 @@ struct LiveConnectionTests {
                 "200 bytes=\(rawConcept.count) type=\(typedFromRaw.type)"
 
             // 4. projects → 200, sorted array.
-            let projects = try await client.projects()
+            let projects = try await client.projects(ref: nil)
             #expect(projects.map(\.id) == ["Project/aglog-apple-m1"])
             evidence["GET /projects"] = "200 \(projects.map(\.id))"
 
             // 5. doc (existing) → 200, raw schema fields verbatim.
-            let concept = try await client.document(id: "Concept/sacct")
+            let concept = try await client.document(id: "Concept/sacct", ref: nil)
             #expect(concept.type == "Concept")
             #expect(concept.label == "sacct")
             evidence["GET /doc?id=Concept/sacct"] = "200 type=\(concept.type) label=\(concept.label ?? "")"
 
             // 6. doc (missing) → 404 not_found envelope (the M1-spec'd error case).
             do {
-                _ = try await client.document(id: "Concept/missing")
+                _ = try await client.document(id: "Concept/missing", ref: nil)
                 Issue.record("Expected 404 for Concept/missing")
             } catch let error as AglogAPIError {
                 #expect(error.code == .notFound)
@@ -327,7 +327,7 @@ struct LiveConnectionTests {
             }
 
             // 7. timeline → 200, raw docs sorted, sets present.
-            let timeline = try await client.timeline(project: "Project/aglog-apple-m1", days: nil)
+            let timeline = try await client.timeline(project: "Project/aglog-apple-m1", days: nil, ref: nil)
             #expect(timeline.project.id == "Project/aglog-apple-m1")
             #expect(timeline.sessions.count == 1)
             #expect(timeline.activities.map(\.id) == [provisioned.activityID])
@@ -339,7 +339,7 @@ struct LiveConnectionTests {
                 "200 sessions=\(timeline.sessions.count) activities=\(timeline.activities.count) knowledge=\(timeline.knowledge.count)"
 
             // 8. workstream → canonical markdown bytes.
-            let markdown = try await client.workstream(project: "Project/aglog-apple-m1", days: nil)
+            let markdown = try await client.workstream(project: "Project/aglog-apple-m1", days: nil, ref: nil)
             let text = String(decoding: markdown, as: UTF8.self)
             #expect(text.hasPrefix("# Workstream: Aglog Apple M1"))
             #expect(text.contains(provisioned.activityID))
@@ -347,7 +347,7 @@ struct LiveConnectionTests {
             evidence["GET /workstream"] = "200 text/markdown bytes=\(markdown.count)"
 
             // 9. review (days omitted → server default 7, spec §3.2).
-            let review = try await client.review(days: nil)
+            let review = try await client.review(days: nil, ref: nil)
             #expect(review.windowDays == 7)
             #expect(review.counts.projects == 1)
             #expect(review.counts.activities == 1)
@@ -393,6 +393,43 @@ struct LiveConnectionTests {
             #expect(envelope.message.contains("allowed:"))
             evidence["POST /link (predicate hates)"] = "400 predicate_not_allowed (envelope decoded)"
 
+            // 12. M2.12 — meta.revision is the head commit id, self-consistent
+            // with /revisions' newest row (spec §3.2: "meta's revision is head").
+            // NOTE: the POST /link above created a commit, so meta is
+            // re-read HERE — the self-consistency claim is about the pair
+            // of calls, not the test's own ordering.
+            let freshMeta = try await client.meta()
+            #expect(!freshMeta.revision.isEmpty, "a live database with commits reports its head revision")
+            let revisions = try await client.revisions(limit: 10)
+            #expect(!revisions.isEmpty)
+            #expect(revisions[0].id == freshMeta.revision,
+                    "meta.revision == the newest revisions row (head)")
+            // Newest-first: timestamps descending (deterministic ordering).
+            let timestamps = revisions.map(\.timestamp)
+            #expect(timestamps == timestamps.sorted(by: >))
+            #expect(revisions.allSatisfy { !$0.author.isEmpty && !$0.message.isEmpty })
+            evidence["GET /revisions?limit=10"] =
+                "200 commits=\(revisions.count) head=\(revisions[0].shortID)"
+
+            // 13. M2.12 — ref pinning: a valid commit id pins the read; the
+            // pinned graph answers 200 from that commit's state; an unknown
+            // ref answers 404 not_found (never a silently degraded head
+            // read, spec §3.2 *Revision pinning*).
+            let pinnedRef = revisions[0].id
+            let pinnedGraph = try await client.graph(days: nil, project: nil, ref: pinnedRef)
+            #expect(!pinnedGraph.nodes.isEmpty)
+            #expect(pinnedGraph.nodes.contains { $0.id == "Concept/sacct" })
+            evidence["GET /graph?ref=<head>"] = "200 pinned nodes=\(pinnedGraph.nodes.count)"
+
+            do {
+                _ = try await client.graph(days: nil, project: nil, ref: "not-a-real-commit-id")
+                Issue.record("Expected 404 for an unknown ref")
+            } catch let error as AglogAPIError {
+                #expect(error.code == .notFound)
+                #expect(error.httpStatusCode == 404)
+                evidence["GET /graph?ref=<unknown>"] = "404 not_found (envelope decoded)"
+            }
+
             // Persist the evidence file for the M1 report.
             let path = URL(fileURLWithPath: "/tmp/aglog-m1-live-evidence.json")
             let payload = try JSONSerialization.data(
@@ -429,7 +466,7 @@ struct LiveConnectionTests {
             }
 
             let client = ApiClient(baseURL: fixture.serveURL, token: fixture.serverToken)
-            let graph = try await client.graph(days: nil, project: nil)
+            let graph = try await client.graph(days: nil, project: nil, ref: nil)
             let nodeIDs = Set(graph.nodes.map(\.id))
 
             // The k echo is server-side coercion (spec §3.2) — deterministic,
@@ -536,7 +573,7 @@ struct LiveConnectionTests {
             let projectID = "Project/aglog-apple-m1"
 
             // FR-1: the dynamic projects list over the live server.
-            let projects = try await client.projects()
+            let projects = try await client.projects(ref: nil)
             #expect(projects.map(\.id) == [projectID])
             evidence["GET /projects"] = "200 \(projects.map(\.id))"
 
@@ -590,7 +627,7 @@ struct LiveConnectionTests {
             // newline. Normalize exactly those, then compare byte-for-byte
             // (spec §6.4 Behavior diff gate; the verbatim servedBytes →
             // export-file identity is asserted below, untouched).
-            let servedBytes = try await client.workstream(project: projectID, days: nil)
+            let servedBytes = try await client.workstream(project: projectID, days: nil, ref: nil)
             let cliText = try fixture.runCLI("workstream", "--project", "Aglog Apple M1")
             if servedBytes == Data(cliText.utf8) {
                 evidence["GET /workstream vs CLI"] = "byte-identical (same generation second)"

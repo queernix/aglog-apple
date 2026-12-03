@@ -83,6 +83,13 @@ final class GraphModel {
 
     private let service: ServiceProvider
 
+    /// M2.12: the revision pin every document-backed fetch carries (`nil` =
+    /// live/head). Wired by the app to `HistoryModel.pinnedRef`; tests
+    /// inject a controllable closure. ALSO the live-only gate for Semantic
+    /// grouping (spec §3.2: `/cluster` rejects `ref` — the vector index has
+    /// no historical state).
+    private let revisionRef: () -> String?
+
     private(set) var phase: Phase = .loading
     /// The last full `/graph` payload (FR-5: view state survives filter errors).
     private(set) var payload: GraphPayload?
@@ -226,12 +233,14 @@ final class GraphModel {
     /// The popover's `/doc` fetch (one HTTP call, both representations —
     /// the same pattern the inspector uses). Generation-guarded so a
     /// dismissed or re-targeted popover's late result never lands.
+    /// M2.12: the read carries the current revision pin (pinned mode
+    /// quick-looks the document AT that commit).
     private func loadQuickLookDocument() async {
         guard let id = quickLookID else { return }
         quickLookGeneration += 1
         let generation = quickLookGeneration
         do {
-            let raw = try await service().rawDocument(id: id)
+            let raw = try await service().rawDocument(id: id, ref: revisionRef())
             let document = try JSONDecoder().decode(AglogDocument.self, from: raw)
             guard generation == quickLookGeneration, quickLookID == id else { return }
             quickLookDocument = document
@@ -239,6 +248,16 @@ final class GraphModel {
         } catch {
             guard generation == quickLookGeneration, quickLookID == id else { return }
             quickLookLoadFailed = true
+        }
+    }
+
+    /// The context menu's Copy JSON (M2.12: moved here from the view so the
+    /// read carries the current revision pin — the FR-21 verbatim `/doc`
+    /// payload at the commit the user is viewing, exactly what the
+    /// inspector's Copy JSON would ship).
+    func copyRawJSON(for id: String) async {
+        if let raw = try? await service().rawDocument(id: id, ref: revisionRef()) {
+            PasteboardWriter.copy(String(decoding: raw, as: UTF8.self))
         }
     }
 
@@ -303,9 +322,11 @@ final class GraphModel {
         semanticK: Int = 0,
         persistSemanticK: ((Int) -> Void)? = nil,
         distributionMethod: DistributionMethod = .defaultMethod,
-        persistDistributionMethod: ((DistributionMethod) -> Void)? = nil
+        persistDistributionMethod: ((DistributionMethod) -> Void)? = nil,
+        revisionRef: @escaping () -> String? = { nil }
     ) {
         self.service = service
+        self.revisionRef = revisionRef
         self.semanticK = max(0, semanticK)
         self.persistSemanticK = persistSemanticK
         self.distributionMethod = distributionMethod
@@ -316,6 +337,20 @@ final class GraphModel {
 
     func load() async { await fetch() }
     func retry() async { await fetch() }
+
+    /// M2.12 live-update refresh (plan Step 2f): re-fetch at the CURRENT
+    /// revision pin WITHOUT the loading-state flip — the current picture
+    /// stays on screen until the new payload lands (phase is preserved
+    /// whenever a payload exists), then the fill transform re-covers the
+    /// visible viewport rect at the CURRENT zoom and pan. The viewport
+    /// VALUE is never touched (the fill-view invariants: NO auto-fit on
+    /// refresh — ⌘0 Fit and explicit Recenter stay the only viewport-moving
+    /// commands). `source` tags the `grouping_epoch` trace line so the
+    /// sibling-path detector can tell a live-update fill
+    /// (`src=live-refresh`) from a history pin/unpin fill (`src=history`).
+    func refreshInPlace(source: String) async {
+        await fetch(preservingPhase: true, fillSource: source)
+    }
 
     /// FR-6: the time window re-queries `/api/v1/graph` (API `days` parameter).
     func setTimeWindow(_ window: GraphFilters.DaysWindow) async {
@@ -443,6 +478,16 @@ final class GraphModel {
     /// aggregated super-nodes feed the SAME ForceLayout; exploded members
     /// re-ring around their new anchors.
     ///
+    /// M2.12 — SEMANTIC IS LIVE-ONLY (spec §3.2 *Revision pinning*:
+    /// `/cluster` rejects `ref` loudly with 400 because the vector index
+    /// has no historical state). While a revision is pinned the mode is
+    /// REFUSED with an inline notice instead of attempted: the client has
+    /// no embeddings to re-cluster with, and silently falling back to the
+    /// cached HEAD assignments would mislabel the pinned graph — refusal
+    /// is the only honest answer (see `HistoryModel`'s header for the
+    /// full decision record). A successful switch to any mode clears a
+    /// stale grouping error (the user moved on from the failure).
+    ///
     /// GROUP-BY FILLS THE VIEW AT THE CURRENT ZOOM (USER-DIRECTED
     /// 2026-12-02, plan Step 2d): the fresh layout's raw coordinates have
     /// nothing to do with the user's current view, but instead of the old
@@ -454,8 +499,13 @@ final class GraphModel {
     func setGrouping(_ mode: GroupByMode) async {
         guard mode != aggregation.mode else { return }
         if mode == .semantic {
+            if revisionRef() != nil {
+                groupingError = "Semantic grouping is unavailable while viewing history — the vector index has no historical state. Return to Latest to group semantically."
+                return
+            }
             guard await loadSemanticAssignments() else { return }
         }
+        groupingError = nil
         aggregation.setMode(mode, assignments: clusterAssignments)
         explodedPositions = [:]
         await runLayout(generation: fetchGeneration)
@@ -507,9 +557,15 @@ final class GraphModel {
     /// The inline error banner's Retry: re-attempt the semantic fetch and,
     /// when the mode was never entered (the failure pre-switch), complete
     /// the mode switch. Already-active mode just re-groups on success.
+    /// M2.12: a no-op while a revision is pinned — the pinned refusal is a
+    /// NOTICE, not a retryable failure (retrying would fetch HEAD
+    /// assignments for a pinned graph; "Return to Latest" is the honest
+    /// exit, and the notice says so).
     func retrySemanticGrouping() async {
-        guard groupingError != nil, await loadSemanticAssignments() else { return }
+        guard groupingError != nil, revisionRef() == nil else { return }
+        guard await loadSemanticAssignments() else { return }
         guard aggregation.mode != .semantic else { return }
+        groupingError = nil
         aggregation.setMode(.semantic, assignments: clusterAssignments)
         explodedPositions = [:]
         await runLayout(generation: fetchGeneration)
@@ -863,12 +919,22 @@ final class GraphModel {
 
     // MARK: - Internals
 
-    private func fetch() async {
+    private func fetch(preservingPhase: Bool = false, fillSource: String? = nil) async {
         fetchGeneration += 1
         let generation = fetchGeneration
-        phase = .loading
+        // In-place refresh (M2.12): keep the current picture on screen while
+        // the new payload is in flight — no loading-skeleton flash on a
+        // revision change or history pin. (The failure path still surfaces:
+        // stale content under the banner, the FR-17 discipline.)
+        if !(preservingPhase && payload != nil) {
+            phase = .loading
+        }
         do {
-            let graph = try await service().graph(days: filters.daysParameter, project: projectID)
+            let graph = try await service().graph(
+                days: filters.daysParameter,
+                project: projectID,
+                ref: revisionRef()
+            )
             guard generation == fetchGeneration else { return } // superseded by a newer filter change
             payload = graph
             if graph.isEmpty {
@@ -884,12 +950,30 @@ final class GraphModel {
             // cluster assignments with the graph (best-effort — on failure
             // the previous assignments stay and the inline error surfaces;
             // the index may also catch up between refreshes, spec §3.2).
+            // M2.12 — SEMANTIC IS LIVE-ONLY (spec §3.2: /cluster rejects
+            // ref — the vector index has no historical state): a pin that
+            // lands while semantic mode is active EXITS the mode with the
+            // inline notice instead of fetching HEAD assignments for a
+            // pinned graph (the only honest answer — see setGrouping).
             if aggregation.mode == .semantic, !graph.isEmpty {
-                await loadSemanticAssignments()
+                if revisionRef() != nil {
+                    aggregation.setMode(.none, assignments: [:])
+                    explodedPositions = [:]
+                    semanticClusterCounts = nil
+                    groupingError = "Semantic grouping is unavailable while viewing history — the vector index has no historical state. Return to Latest to group semantically."
+                } else {
+                    await loadSemanticAssignments()
+                }
             }
             // Layout off the main actor (NFR-1: the UI stays responsive while
             // stabilizing; ForceLayout is Sendable so this is data-race-free).
             await runLayout(generation: generation)
+            // The in-place refresh's fill: the NEW layout re-covers the
+            // visible viewport rect at the CURRENT zoom and pan (the
+            // fill-view invariants — the viewport value never moves).
+            if let fillSource {
+                fillVisibleViewport(mode: aggregation.mode, source: fillSource)
+            }
         } catch {
             guard generation == fetchGeneration else { return }
             phase = .failed(AglogErrorDescription.describe(error))
