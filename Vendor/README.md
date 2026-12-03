@@ -6,7 +6,7 @@ dependence on the core repo).
 
 | Item | Value |
 |---|---|
-| Pinned commit | `aglog` @ **a4aed87** (`a4aed8784aced7c0d93eb106d4948ed03eba6567`) |
+| Pinned commit | `aglog` @ **b759308** (`b75930811991330067c72206092c7cebb5961916`) |
 | Vendored from | `aglog:spec/desktop-app.md`, `aglog:spec/fixtures/v1/` (copied verbatim 2026-12-03) |
 | Fixture count | 15 (14 JSON + 1 markdown golden) |
 | Protection upstream | the core repo's fixture drift tripwire fails its suite if server responses drift from these bytes |
@@ -24,7 +24,7 @@ and update the checksums below (`shasum -a 256`).
 ## Checksum manifest (sha256)
 
 ```
-7685ee664d71bf50fce97dbfb9d57991cad61e3d3466bd2a7d02a327c3bb9add  fixtures/v1/cluster.json
+fcb055d47ba661d95534f5e8b87214a28a19a4c37b4258c819f83dce6b86497f  fixtures/v1/cluster.json
 0f4af2f8517ecb58abaf2cb89c218fd4969498edbdf7f07e33dcb4c1022ca447  fixtures/v1/doc.json
 0ca152d7ddba99e0bacef9981db210f1107b248f74b88004d064aae3c27654cb  fixtures/v1/error-bad-request.json
 11cd803a302e317fdebe2eac7fd826c138c09a67b6e76499e9bda5b9ad9c67bf  fixtures/v1/error-not-found.json
@@ -39,5 +39,5 @@ fc89ca759ccfe5e0c4fbf0275b27dece0bf02200cfb0b3c4e2b127c5237dd819  fixtures/v1/pr
 35611dda3c6a1477c5d6adc49e1eeb72632e3af32305a175bc31a41410fa16a6  fixtures/v1/revisions.json
 dfa1071745ce6cb6a2cb1dd3fe97673f8f31fcae7089c2b1ed790c2ce9701bc5  fixtures/v1/timeline.json
 7adabe91cbd4f28eff19905682bab5a0a3f721648d42f5af2241db97f2a74751  fixtures/v1/workstream.md
-dd628856ada301069239c358b0059ac474b5ce82a5bca32c53af0baaf3d8dd19  desktop-app.md
+3a7da15476d41c96d293165c1893e54c35fbdc67d43fa1afc2fdfef35155f229  desktop-app.md
 ```
