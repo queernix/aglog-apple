@@ -107,7 +107,7 @@ struct KnowledgeView: View {
             ContentUnavailableView {
                 Label("Choose a project", systemImage: "book")
             } description: {
-                Text("Knowledge is listed per project. Pick a project in the sidebar, or here:")
+                Text("Knowledge is listed per project. Choose a project from the Dataset menu (toolbar or File ▸ Dataset), or here:")
             }
             if !model.projects.isEmpty {
                 Picker("Project", selection: projectSelectionBinding) {

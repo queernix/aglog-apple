@@ -100,7 +100,7 @@ struct TimelineView: View {
             ContentUnavailableView {
                 Label("Choose a project", systemImage: "calendar.day.timeline.left")
             } description: {
-                Text("The timeline shows one project's sessions and activities. Pick a project in the sidebar, or here:")
+                Text("The timeline shows one project's sessions and activities. Choose a project from the Dataset menu (toolbar or File ▸ Dataset), or here:")
             }
             if !model.projects.isEmpty {
                 Picker("Project", selection: projectSelectionBinding) {

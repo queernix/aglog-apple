@@ -1,13 +1,25 @@
 import SwiftUI
 
-/// FR-1 sidebar: Projects (dynamic `/projects` list) / Library / Curation.
+/// FR-1 sidebar, M2.11 IA RESTRUCTURE (user-directed 2026-12-03: "we are
+/// currently conflating dataset with views of the dataset, which is
+/// confusing" — the user chose the toolbar-dropdown shape): the sidebar is
+/// now PURE VIEW NAVIGATION — Library (Graph / Timeline / Knowledge) +
+/// Curation (Review). The Projects section is GONE: dataset selection is
+/// the toolbar's leading Dataset dropdown (declared in ContentView, on
+/// every destination) plus the File-menu Dataset submenu (parent-sequenced
+/// in AglogApp's `.commands`). One source of truth remains
+/// `LibraryModel.selectedProjectID` / `selectProject`; "All Projects" is
+/// the reset (one-action-way-back rule).
 ///
-/// M3: the Projects section is LIVE — selecting a project re-queries the graph
-/// and the timeline (the selection lives in `LibraryModel`; ContentView wires
-/// it into `GraphModel.setProject`). An explicit **All Projects** row keeps
-/// the unfiltered graph one click away — the one-action-way-back rule.
-/// Timeline and Knowledge destinations are the real M3 views; Review stays a
-/// placeholder but its detail renders the honest "in development" state.
+/// AVAILABILITY GREYING (the user's addition): each destination row
+/// computes per-view availability from the FETCHED payload for the
+/// selected dataset (`ViewAvailability` — the testable value type). An
+/// unavailable row renders GREYED with a clickable notice icon whose
+/// tooltip AND click-popover explain why — and REMAINS NAVIGABLE: the
+/// FR-20 honest empty state at the destination is the explanation's
+/// destination (the user's wording said greyed + explanation, not
+/// disabled). Hard-disabling instead is a one-line change in
+/// `destinationRow` if that is what they meant.
 ///
 /// M3.1 — THE DESTINATION ROWS ARE EXPLICIT-ACTION ROWS (user-reported
 /// 2026-12-02: "everything in the left sidebar except for the projects
@@ -20,128 +32,122 @@ import SwiftUI
 /// NOT convictable from code + docs: tag/binding types match exactly
 /// (both `Destination?`), the row construction is canonical, no macOS 26
 /// List-selection regression is documented, and the path had NEVER been
-/// live-verified (M2 shipped with no XCUI click coverage; M3's UI test
-/// that clicks these rows has never executed — GUI-session limitation).
-/// Per the evidence-pass rule (three strikes → stop hypothesizing), the
-/// fix takes the pattern PROVEN in this very list on this very build:
-/// each destination row is a button whose action writes the selection
-/// binding — the exact mechanism the working Projects rows use (and the
-/// well-known direction of the button-vs-row conflict: a button inside a
-/// List row receives the click; row selection does not). The `.tag`
-/// stays on the row so the list still renders the selected-row highlight
-/// when the binding is set — the documented direction "programmatic
-/// changes to the selection property affect the list appearance". The
+/// live-verified. Per the evidence-pass rule (three strikes → stop
+/// hypothesizing), the fix took the pattern PROVEN in this very list on
+/// this very build: each destination row is a button whose action writes
+/// the selection binding. The `.tag` stays on the row so the list still
+/// renders the selected-row highlight when the binding is set. The
 /// `destination_change` trace event (ContentView) is the localization
 /// instrument: a row click with no trace line means the click never
 /// reached the binding at all.
 struct SidebarView: View {
-    @Environment(AppModel.self) private var appModel
     @Environment(LibraryModel.self) private var library
     @Binding var selection: Destination?
 
     var body: some View {
         List(selection: $selection) {
-            Section("Projects") {
-                projectsSection
-            }
             Section("Library") {
-                ForEach([Destination.graph, .timeline, .knowledge]) { destination in
-                    destinationRow(destination)
+                ForEach(SidebarLayout.libraryDestinations) { destination in
+                    destinationRow(destination, status: availability.status(for: destination))
                 }
             }
             Section("Curation") {
-                destinationRow(.review)
+                ForEach(SidebarLayout.curationDestinations) { destination in
+                    destinationRow(destination, status: availability.status(for: destination))
+                }
             }
         }
         .listStyle(.sidebar)
         .navigationTitle("Aglog")
     }
 
+    /// The selected dataset's per-view availability (`ViewAvailability`
+    /// owns the rules; this is the payload wiring — `nil` counts mean no
+    /// payload yet, which must never grey a row).
+    private var availability: ViewAvailability {
+        ViewAvailability.compute(
+            hasSelectedProject: library.hasSelectedProject,
+            timelineActivityCount: library.timeline.map { $0.activities.count },
+            knowledgeEntryCount: library.timeline == nil ? nil : library.knowledgeEntries.count
+        )
+    }
+
     // MARK: - FR-1 destination rows (explicit-action; see the header's M3.1 note)
 
-    /// A destination row: an explicit-action button that writes the selection
-    /// binding — the Projects-row mechanism proven live on this build — with
-    /// the row-level `.tag` kept so the list still highlights the active
-    /// destination from the binding (and so the selection appearance is the
-    /// native sidebar highlight, not a hand-rolled indicator).
-    private func destinationRow(_ destination: Destination) -> some View {
+    /// A destination row: an explicit-action button that writes the
+    /// selection binding, with the row-level `.tag` kept so the list
+    /// highlights the active destination from the binding. An unavailable
+    /// destination renders greyed (secondary foreground) with the notice
+    /// affordance — still NAVIGABLE (see the header's greying note).
+    private func destinationRow(
+        _ destination: Destination,
+        status: ViewAvailability.Status
+    ) -> some View {
         Button {
             selection = destination
         } label: {
-            Label(destination.title, systemImage: destination.systemImage)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                Label(destination.title, systemImage: destination.systemImage)
+                    .foregroundStyle(
+                        status.isUnavailable ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary)
+                    )
+                if case .unavailable(let reason) = status {
+                    AvailabilityNotice(destination: destination, reason: reason)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .tag(Optional(destination))
         .accessibilityIdentifier("sidebar.destination.\(destination.rawValue)")
     }
+}
 
-    // MARK: - FR-1 dynamic projects (state matrix, lightweight rows)
+/// The sidebar's pure-view-navigation layout — a pinned, testable value:
+/// every `Destination` case renders exactly one row, nothing else does
+/// (dataset selection is a toolbar/menu affordance; the old project rows
+/// are gone by construction, and this type is the regression pin).
+enum SidebarLayout {
+    /// Library section (the dataset's views).
+    static let libraryDestinations: [Destination] = [.graph, .timeline, .knowledge]
+    /// Curation section (the explicit-action placeholder destination).
+    static let curationDestinations: [Destination] = [.review]
 
-    @ViewBuilder
-    private var projectsSection: some View {
-        if appModel.state == .disconnected {
-            Label("No server connection", systemImage: "folder.badge.questionmark")
-                .foregroundStyle(.secondary)
-                .help("Projects load when the server is reachable")
-        } else {
-            switch library.projectsPhase {
-            case .loading:
-                Label("Loading projects…", systemImage: "hourglass")
-                    .foregroundStyle(.secondary)
-            case .empty:
-                // FR-20 first-run copy, where the sidebar can carry it.
-                Label("No projects yet", systemImage: "folder.badge.questionmark")
-                    .foregroundStyle(.secondary)
-                    .help("Projects appear when agents log work: aglog session start --actor A --project P")
-            case .failed(let message):
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Couldn't load projects")
-                        .foregroundStyle(.secondary)
-                    Button("Retry") {
-                        Task { await library.retryProjects() }
-                    }
-                    .controlSize(.small)
-                    .accessibilityIdentifier("sidebar.projectsRetry")
-                }
-                .help(message)
-            case .populated:
-                projectRow(id: nil, name: "All Projects", icon: "square.grid.2x2")
-                ForEach(library.projects, id: \.id) { project in
-                    projectRow(id: project.id, name: project.name, icon: "folder")
-                        .accessibilityIdentifier("sidebar.project.\(AglogSlug.slugify(project.name))")
-                }
-            }
-        }
+    /// Every row the sidebar renders, in order.
+    static var allDestinations: [Destination] {
+        libraryDestinations + curationDestinations
     }
+}
 
-    /// A project row: a plain button (selection state = the filled folder) —
-    /// clicking sets the active project; it never hijacks the destination.
-    private func projectRow(id: String?, name: String, icon: String) -> some View {
+/// The clickable notice affordance (the user's addition): a small info icon
+/// carrying the unavailability reason as its tooltip (`.help`) AND as a
+/// click-presented popover — tooltips need a hover delay, and the mouse-
+/// first rule wants the immediate path too. The popover attaches to the
+/// small anchor view itself (the modifier-order rule: presentation
+/// modifiers on the anchor, never on a filling parent).
+private struct AvailabilityNotice: View {
+    let destination: Destination
+    let reason: String
+    @State private var showingReason = false
+
+    var body: some View {
         Button {
-            Task { await library.selectProject(id) }
+            showingReason.toggle()
         } label: {
-            HStack {
-                Label(
-                    name,
-                    systemImage: library.selectedProjectID == id
-                        ? icon + ".fill"
-                        : icon
-                )
-                if library.selectedProjectID == id {
-                    Spacer()
-                    Image(systemName: "checkmark")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .contentShape(Rectangle())
+            Image(systemName: "info.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(id == nil ? "All projects" : "Project \(name)")
-        .help(id == nil
-              ? "Show every project (unfiltered graph and no single-project timeline)"
-              : "Make \(name) the active project — the graph and timeline re-query for it")
+        .help(reason)
+        .popover(isPresented: $showingReason) {
+            Text(reason)
+                .padding(12)
+                .frame(maxWidth: 240, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityLabel("\(destination.title) unavailable — \(reason)")
+        .accessibilityIdentifier("sidebar.notice.\(destination.rawValue)")
     }
 }

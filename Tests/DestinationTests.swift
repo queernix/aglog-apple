@@ -49,4 +49,20 @@ struct DestinationTests {
         #expect(Destination?.some(.graph) != Destination?.some(.timeline))
         #expect(Optional(Destination.graph) == Destination?.some(.graph))
     }
+
+    /// M2.11 IA RESTRUCTURE: the sidebar is PURE VIEW NAVIGATION — the
+    /// layout renders every destination exactly once (Library rows then
+    /// Curation rows) and NOTHING ELSE: dataset selection is the toolbar
+    /// dropdown + File ▸ Dataset, and no `sidebar.project.*` row can be
+    /// constructed (the projects section is gone by construction; this
+    /// pins the layout so a case added without a row — or a leftover
+    /// project row — fails here, not in the UI test).
+    @Test func sidebarLayoutIsPureViewNavigation() {
+        #expect(SidebarLayout.libraryDestinations == [.graph, .timeline, .knowledge])
+        #expect(SidebarLayout.curationDestinations == [.review])
+        #expect(SidebarLayout.allDestinations == Destination.allCases,
+                "every destination renders exactly one sidebar row, in order")
+        #expect(Set(SidebarLayout.allDestinations).count == SidebarLayout.allDestinations.count,
+                "no destination renders two rows")
+    }
 }

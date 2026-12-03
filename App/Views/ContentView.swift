@@ -1,8 +1,11 @@
 import SwiftUI
 
-/// Sidebar destinations (FR-1): Projects / Library (Graph, Timeline, Knowledge) /
-/// Curation (Review). M3: Graph, Timeline, and Knowledge are live; Review
-/// renders its honest "in development" state until M4 (spec §6.3).
+/// Sidebar destinations (FR-1), M2.11 IA: the sidebar is PURE VIEW
+/// NAVIGATION — Library (Graph, Timeline, Knowledge) / Curation (Review).
+/// Dataset (project) selection is the toolbar's leading Dataset dropdown +
+/// the File-menu Dataset submenu, NOT a sidebar section. Graph, Timeline,
+/// and Knowledge are live; Review renders its honest "in development"
+/// state until M4 (spec §6.3).
 enum Destination: String, Hashable, CaseIterable, Identifiable {
     case graph
     case timeline
@@ -159,6 +162,27 @@ struct ContentView: View {
             SidebarView(selection: $destination)
         } detail: {
             detail
+                // M2.11 SIDEBAR IA RESTRUCTURE (user-directed 2026-12-03:
+                // "we are currently conflating dataset with views of the
+                // dataset, which is confusing" — user chose the
+                // toolbar-dropdown shape): the DATASET selector is a leading
+                // toolbar dropdown, declared HERE on the detail content (the
+                // standing toolbar discipline — items live inside the region
+                // that narrows with the inspector) so it renders on EVERY
+                // destination: the timeline and knowledge views NEED a
+                // project (their FR-20 needs-project states point at it), so
+                // the affordance cannot be graph-scoped. One source of
+                // truth: LibraryModel.selectedProjectID (selectProject
+                // re-queries graph + timeline); "All Projects" is the reset
+                // (one-action-way-back rule). The menu-bar twin
+                // (File ▸ Dataset) lives in AglogApp's `.commands` — the
+                // snippet is parent-sequenced (that file is concurrently
+                // owned).
+                .toolbar {
+                    ToolbarItem(placement: .navigation) {
+                        DatasetMenu()
+                    }
+                }
                 .background(
                     // M2.9 evidence: the detail region's frame — the narrowed
                     // area the toolbar items declared inside it lay out within.

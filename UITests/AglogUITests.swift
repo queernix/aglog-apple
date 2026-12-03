@@ -268,6 +268,47 @@ final class AglogUITests: XCTestCase {
         app.windows.allElementsBoundByIndex.map { $0.title }
     }
 
+    // MARK: - Dataset selection (M2.11 IA — the toolbar dropdown)
+
+    /// M2.11: project selection via the toolbar Dataset dropdown. The
+    /// dropdown is a menu-style `Picker`; its items surface in the
+    /// accessibility tree ONLY while the menu is open (the same
+    /// menu-tracking reality the menu-bar helpers document), so the open
+    /// is VERIFIED and RETRIED like `openMenuBarMenu`. Project names come
+    /// from the LIVE server (never a stored name): the first item whose
+    /// label is neither the "All Projects" reset nor empty is the target —
+    /// the same "first project" the old sidebar-project locator picked.
+    private func selectFirstProjectViaDatasetMenu(
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        app.activate() // synthesized clicks need the app frontmost
+        let dataset = app.descendants(matching: .any)["toolbar.dataset"]
+        XCTAssertTrue(
+            dataset.waitForExistence(timeout: 10),
+            "the toolbar Dataset dropdown must exist — windows: \(windowTitles())",
+            file: file, line: line
+        )
+        for _ in 0..<3 {
+            dataset.firstMatch.click()
+            // Verified open, never assumed: while open, the items resolve.
+            // (A brief settle beat — the NSMenu tracking session races the
+            // synthesized click on macOS 26, per the 9/9 harness lesson.)
+            Thread.sleep(forTimeInterval: 0.4)
+            let projectItems = app.menuItems.allElementsBoundByIndex
+                .filter { !$0.label.isEmpty && $0.label != "All Projects" }
+            if let project = projectItems.first {
+                project.click()
+                return
+            }
+        }
+        XCTFail(
+            "the Dataset dropdown did not open (or held no project items) after 3 verified "
+                + "clicks — items seen: \(app.menuItems.allElementsBoundByIndex.map { $0.label })",
+            file: file, line: line
+        )
+    }
+
     // MARK: - Toolbar geometry gates (b, c, d)
 
     func testToolbarGeometryNoOverlapSearchTrailingAndBounded() throws {
@@ -298,6 +339,7 @@ final class AglogUITests: XCTestCase {
 
         let toolbarItems = [
             ("toolbar.timeWindow", app.descendants(matching: .any)["toolbar.timeWindow"]),
+            ("toolbar.dataset", app.descendants(matching: .any)["toolbar.dataset"]),
             ("toolbar.recenter", app.buttons["toolbar.recenter"]),
             ("toolbar.toggleInspector", toggle),
             ("toolbar.search", app.descendants(matching: .any)["toolbar.search"]),
@@ -526,17 +568,23 @@ final class AglogUITests: XCTestCase {
         let timelineView = app.descendants(matching: .any)["timeline.view"]
         XCTAssertTrue(timelineView.waitForExistence(timeout: 10), "the timeline view must mount")
 
-        // FR-1: select the first project — the timeline re-queries for it.
-        let firstProject = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'sidebar.project.'"))
-            .firstMatch
-        XCTAssertTrue(firstProject.waitForExistence(timeout: 15), "the projects list must populate")
-        firstProject.click()
+        // FR-1 (M2.11 IA): select a project via the toolbar Dataset
+        // dropdown — the timeline re-queries for it. The dropdown renders
+        // on every destination, so selecting while ON the timeline is the
+        // user's real path.
+        try selectFirstProjectViaDatasetMenu()
 
         // FR-8: the session-sectioned table renders (production DB has
         // activity; the designed empty states carry the other branches).
         let table = app.descendants(matching: .any)["timeline.table"]
         XCTAssertTrue(table.waitForExistence(timeout: 15), "the timeline table must render for a project with activity")
+
+        // M2.11 availability updates WITH the payload: a fetched project
+        // with activity clears the timeline row's notice.
+        XCTAssertTrue(
+            app.descendants(matching: .any)["sidebar.notice.timeline"].waitForNonExistence(timeout: 10),
+            "the timeline notice must clear once the selected project's payload shows activity"
+        )
 
         // Sidebar → Knowledge (the real M3 view).
         let knowledgeRow = app.descendants(matching: .any)["sidebar.destination.knowledge"]
@@ -565,13 +613,56 @@ final class AglogUITests: XCTestCase {
     /// identified by its root accessibilityIdentifier; the row click must
     /// also produce a `destination_change` line in the trace (the grep is
     /// on the manual-verification list).
+    ///
+    /// M2.11 IA GATES (the sidebar restructure): the sidebar is PURE VIEW
+    /// NAVIGATION — no project rows anymore (dataset selection = the
+    /// toolbar Dataset dropdown + File ▸ Dataset), and the rows GREY
+    /// AVAILABLY: with no project selected, Timeline + Knowledge carry a
+    /// notice affordance (`sidebar.notice.*`, the machine-visible half of
+    /// the grey treatment — the secondary tint itself is eyeball
+    /// verification) while REMAINING NAVIGABLE (FR-20 empty states are
+    /// the destinations, not the sidebar).
     func testSidebarDestinationRowsSwitchContent() throws {
         let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         app.launch()
         try connectViaSettings(token: token)
 
-        // Timeline: the row click must mount the real M3 view.
+        // M2.11: the projects section is GONE — no row may carry the old
+        // sidebar.project.* identifiers.
+        XCTAssertFalse(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'sidebar.project.'"))
+                .firstMatch.exists,
+            "the sidebar must not carry project rows — dataset selection lives in the toolbar Dataset dropdown"
+        )
+
+        // The dataset affordance: a leading toolbar dropdown on EVERY
+        // destination (the timeline/knowledge views need a project, so it
+        // cannot be graph-scoped).
+        let dataset = app.descendants(matching: .any)["toolbar.dataset"]
+        XCTAssertTrue(
+            dataset.waitForExistence(timeout: 10),
+            "the toolbar Dataset dropdown must exist (leading position) — windows: \(windowTitles())"
+        )
+
+        // Availability greying, the no-project case: both payload-dependent
+        // views carry their notice; graph + review never do.
+        XCTAssertTrue(
+            app.descendants(matching: .any)["sidebar.notice.timeline"].waitForExistence(timeout: 5),
+            "with no project selected the Timeline row must show the unavailable notice"
+        )
+        XCTAssertTrue(
+            app.descendants(matching: .any)["sidebar.notice.knowledge"].waitForExistence(timeout: 5),
+            "with no project selected the Knowledge row must show the unavailable notice"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any)["sidebar.notice.graph"].exists,
+            "the Graph row is always available (All Projects renders unfiltered) — no notice"
+        )
+
+        // Timeline: the row click must mount the real M3 view — the greyed
+        // row is NAVIGABLE by design (FR-20 at the destination).
         let timelineRow = app.descendants(matching: .any)["sidebar.destination.timeline"]
         XCTAssertTrue(timelineRow.waitForExistence(timeout: 10), "the Timeline sidebar row must exist")
         timelineRow.click()
@@ -641,12 +732,9 @@ final class AglogUITests: XCTestCase {
         // canvas and can pop the quick-look popover.
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).click()
 
-        // Select a project → the same item enables.
-        let firstProject = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'sidebar.project.'"))
-            .firstMatch
-        XCTAssertTrue(firstProject.waitForExistence(timeout: 15))
-        firstProject.click()
+        // Select a project via the toolbar Dataset dropdown (M2.11 IA) →
+        // the same item enables.
+        try selectFirstProjectViaDatasetMenu()
 
         fileMenu = try openMenuBarMenu(titled: "File")
         exportItem = fileMenu.menuItems
