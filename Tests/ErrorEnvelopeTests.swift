@@ -30,11 +30,12 @@ struct ErrorEnvelopeTests {
     @Test func predicateNotAllowedFixtureDecodesAndCarriesTheFullAllowedList() throws {
         let envelope = try Fixtures.decode(APIErrorEnvelope.self, from: "error-predicate-not-allowed.json")
         #expect(envelope.code == .predicateNotAllowed)
-        let expected = "unknown predicate \"hates\" (allowed: about, actor, actors, discovered_in, "
+        let expected = "unknown predicate \"hates\" (allowed: about, actor, actors, co_mention, discovered_in, "
             + "mentions, parent, part_of, produced, project, related_to, repositories, "
             + "repository, session, supersedes)"
         #expect(envelope.message == expected)
-        // The wire message enumerates exactly the 14-rel normative set (spec §3.2).
+        // The wire message enumerates exactly the 15-rel normative set (spec §3.2,
+        // + co_mention at d225d05).
         for rel in LinkRel.allCases {
             #expect(envelope.message.contains(rel.rawValue))
         }

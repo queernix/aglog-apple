@@ -6,7 +6,7 @@ dependence on the core repo).
 
 | Item | Value |
 |---|---|
-| Pinned commit | `aglog` @ **b759308** (`b75930811991330067c72206092c7cebb5961916`) |
+| Pinned commit | `aglog` @ **d225d05** (`d225d05afc267beebf83d3a66686932152c290a8`) |
 | Vendored from | `aglog:spec/desktop-app.md`, `aglog:spec/fixtures/v1/` (copied verbatim 2026-12-03) |
 | Fixture count | 15 (14 JSON + 1 markdown golden) |
 | Protection upstream | the core repo's fixture drift tripwire fails its suite if server responses drift from these bytes |
