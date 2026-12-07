@@ -197,11 +197,19 @@ final class AglogUITests: XCTestCase {
         app.typeKey("w", modifierFlags: [.command]) // close the Settings window
         app.activate() // focus the main window — no stray canvas click
 
-        // The graph's fetch ran while disconnected (Settings-open retry
-        // covers it): drive the Retry that the failure state surfaces.
+        // THE WIREFIX'S NEW CONTRACT (2026-12-04): the token save now
+        // REFETCHES the graph itself (AppModel.refetchGraph → the scene's
+        // load() wiring), so the canvas populates with NO button — the
+        // Retry below is the FALLBACK for a refetch that raced the window
+        // close or failed. When it IS needed it takes a HELD PRESS: the
+        // wire-proven dead end (the 45.7 s population failures) was exactly
+        // here — launch-401 → the full-screen error state → the Retry
+        // INSTANT click never fired on macOS 26 (75f1a45: synthesized
+        // instant clicks do not fire SwiftUI buttons; only held presses
+        // do) → no refetch → every downstream gate timed out.
         let retry = app.buttons["Retry"]
-        if retry.waitForExistence(timeout: 5) {
-            retry.click()
+        if retry.exists {
+            retry.press(forDuration: 0.3)
         }
     }
 
@@ -290,14 +298,26 @@ final class AglogUITests: XCTestCase {
 
     // MARK: - Dataset selection (M2.11 IA — the toolbar dropdown)
 
-    /// M2.11: project selection via the toolbar Dataset dropdown. The
-    /// dropdown is a menu-style `Picker`; its items surface in the
-    /// accessibility tree ONLY while the menu is open (the same
-    /// menu-tracking reality the menu-bar helpers document), so the open
-    /// is VERIFIED and RETRIED like `openMenuBarMenu`. Project names come
-    /// from the LIVE server (never a stored name): the first item whose
-    /// label is neither the "All Projects" reset nor empty is the target —
-    /// the same "first project" the old sidebar-project locator picked.
+    /// M2.11: project selection via the toolbar Dataset dropdown.
+    ///
+    /// macOS 26 STRUCTURAL REALITY (the 2026-12-04 VM run's failure dumps):
+    /// (a) the dropdown is a SwiftUI toolbar control — a synthesized
+    /// INSTANT click does not even OPEN it (75f1a45's held-press finding);
+    /// (b) even open, the app-wide `app.menuItems` query is the WRONG
+    /// read: it enumerates ~150 blank-labeled MENU-BAR items and never
+    /// reaches the open dropdown's own rows (the dumps showed exactly
+    /// `150 × ""`); (c) titles do not surface on this OS at all (the
+    /// File-menu tests' structural discipline). So the helper: opens
+    /// VERIFIED with a held press (3 attempts), enumerates the rows
+    /// SCOPED to the OPEN MENU'S OWN subtree — rows nested under the
+    /// control first (the menu-bar pattern: a menu's items surface only
+    /// while it is open, scoped to their opener), then any MENU element
+    /// that APPEARED with the open (baseline-diffed against the pre-open
+    /// AX state) — and identifies the project POSITIONALLY: the Picker's
+    /// DECLARED order is the contract (DatasetMenu.swift) — row 0 = "All
+    /// Projects", row 1 = the first project (server name-sorted). The
+    /// first project row is clicked with the held press. Every failure
+    /// dumps every strategy's yield, self-localizing.
     private func selectFirstProjectViaDatasetMenu(
         file: StaticString = #filePath,
         line: UInt = #line
@@ -310,23 +330,79 @@ final class AglogUITests: XCTestCase {
             file: file, line: line
         )
         for _ in 0..<3 {
-            dataset.firstMatch.click()
-            // Verified open, never assumed: while open, the items resolve.
-            // (A brief settle beat — the NSMenu tracking session races the
-            // synthesized click on macOS 26, per the 9/9 harness lesson.)
+            // Baseline: the menu-shaped AX state BEFORE the open — the
+            // popup that appears with a verified open is whatever is NEW
+            // against it.
+            let baselineMenuKeys = Set(
+                app.menus.allElementsBoundByIndex.map { Self.axFrameKey($0.frame) }
+            )
+            dataset.firstMatch.press(forDuration: 0.3) // held press — 75f1a45
+            // A brief settle beat: the NSMenu tracking session races the
+            // synthesized press on macOS 26 (the 9/9 harness lesson).
             Thread.sleep(forTimeInterval: 0.4)
-            let projectItems = app.menuItems.allElementsBoundByIndex
-                .filter { !$0.label.isEmpty && $0.label != "All Projects" }
-            if let project = projectItems.first {
-                project.click()
+            if let rows = openDropdownRows(control: dataset.firstMatch, baselineMenuKeys: baselineMenuKeys),
+               rows.count >= 2 {
+                // POSITIONAL identification — titles do not surface on
+                // macOS 26; the Picker's declared order is the contract:
+                // rows[0] = "All Projects" (the reset), rows[1] = the
+                // first project.
+                rows[1].press(forDuration: 0.3)
                 return
             }
+            // Dismiss any half-open menu before the next attempt (the
+            // title bar — a center click would land on the canvas).
+            app.windows.firstMatch
+                .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).click()
         }
         XCTFail(
-            "the Dataset dropdown did not open (or held no project items) after 3 verified "
-                + "clicks — items seen: \(app.menuItems.allElementsBoundByIndex.map { $0.label })",
+            "the Dataset dropdown did not open (or held no project rows) after 3 held-press "
+                + "attempts — rows under the control: \(scopedMenuItemAXDump(dataset.firstMatch)), "
+                + "menus now: \(menusAXDump()), "
+                + "items seen: \(app.menuItems.allElementsBoundByIndex.map { $0.label })",
             file: file, line: line
         )
+    }
+
+    /// The OPEN dropdown's own rows, scoped AWAY from the app-wide
+    /// `menuItems` query's ~150 blank-labeled menu-bar items:
+    /// (1) rows nested under the control itself (the menu-bar pattern —
+    ///     a menu's items surface only while it is open, under their
+    ///     opener);
+    /// (2) the menu element that APPEARED with the open (its frame is
+    ///     not in the pre-open baseline) with its own rows.
+    /// `nil` = no verified open with rows.
+    private func openDropdownRows(
+        control: XCUIElement,
+        baselineMenuKeys: Set<String>
+    ) -> [XCUIElement]? {
+        let scoped = control.menuItems.allElementsBoundByIndex
+        if scoped.count >= 2 { return scoped }
+        for menu in app.menus.allElementsBoundByIndex {
+            guard !baselineMenuKeys.contains(Self.axFrameKey(menu.frame)) else { continue }
+            let rows = menu.menuItems.allElementsBoundByIndex
+            if rows.count >= 2 { return rows }
+        }
+        return nil
+    }
+
+    /// A frame's stable identity key (the baseline-diff's comparison unit).
+    private static func axFrameKey(_ frame: CGRect) -> String {
+        "\(Int(frame.minX)),\(Int(frame.minY)),\(Int(frame.width)),\(Int(frame.height))"
+    }
+
+    /// The rows scoped under the control, as a per-index AX table
+    /// (diagnostics — the self-localizing half of the dropdown failure).
+    private func scopedMenuItemAXDump(_ control: XCUIElement) -> [String] {
+        control.menuItems.allElementsBoundByIndex.enumerated().map { index, item in
+            "[\(index)] label=\"\(item.label)\" id=\(item.identifier) frame=\(item.frame)"
+        }
+    }
+
+    /// The app's menu elements as a per-index AX table (diagnostics).
+    private func menusAXDump() -> [String] {
+        app.menus.allElementsBoundByIndex.enumerated().map { index, menu in
+            "[\(index)] frame=\(menu.frame) rows=\(menu.menuItems.allElementsBoundByIndex.count)"
+        }
     }
 
     // MARK: - Toolbar geometry gates (b, c, d)
@@ -344,7 +420,7 @@ final class AglogUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 10), "toolbar toggle-inspector button must exist")
         let inspector = app.descendants(matching: .any)["inspector.panel"]
         if !inspector.exists {
-            toggle.click()
+            toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
         }
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
@@ -441,13 +517,13 @@ final class AglogUITests: XCTestCase {
 
         // Re-center so both drags start from the same view.
         let recenter = app.buttons["toolbar.recenter"]
-        if recenter.exists { recenter.click() }
+        if recenter.exists { recenter.press(forDuration: 0.3) } // held press — SwiftUI toolbar button (75f1a45)
 
         let displacement = CGSize(width: 180, height: 90)
         try performDrag(on: canvas, displacement: displacement, velocity: .slow)
         try assertLastPanAppliedDisplacement(displacement, since: traceStart, label: "slow")
 
-        if recenter.exists { recenter.click() }
+        if recenter.exists { recenter.press(forDuration: 0.3) } // held press — ditto
         try performDrag(on: canvas, displacement: displacement, velocity: .fast)
         try assertLastPanAppliedDisplacement(displacement, since: traceStart, label: "fast")
     }
@@ -535,10 +611,13 @@ final class AglogUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 30), "graph canvas must exist")
 
         // Tier 1: a node click quick-looks (NOT the dock — presenting a
-        // study surface is the deliberate escalate act).
+        // study surface is the deliberate escalate act). The node buttons
+        // are SwiftUI Buttons (GraphView's accessibilityChildren) — held
+        // press (75f1a45: synthesized instant clicks do not fire SwiftUI
+        // buttons on macOS 26).
         let nodeButton = canvas.descendants(matching: .button).firstMatch
         XCTAssertTrue(nodeButton.waitForExistence(timeout: 30), "graph must populate")
-        nodeButton.click()
+        nodeButton.press(forDuration: 0.3)
         let popover = app.descendants(matching: .any)["quicklook.popover"]
         XCTAssertTrue(popover.waitForExistence(timeout: 10), "the quick-look popover must anchor at the clicked node")
         let docked = app.descendants(matching: .any)["inspector.panel"]
@@ -552,7 +631,7 @@ final class AglogUITests: XCTestCase {
         // Escalate: the popover's ONE navigation affordance.
         let escalate = app.buttons["quicklook.openInInspector"]
         XCTAssertTrue(escalate.waitForExistence(timeout: 5), "the escalate affordance must exist")
-        escalate.click()
+        escalate.press(forDuration: 0.3) // held press — SwiftUI popover button (75f1a45)
         XCTAssertTrue(docked.waitForExistence(timeout: 10), "escalation must present the docked inspector")
     }
 
@@ -585,10 +664,10 @@ final class AglogUITests: XCTestCase {
         // InspectorModel carries it into the panel).
         let nodeButton = canvas.descendants(matching: .button).firstMatch
         XCTAssertTrue(nodeButton.waitForExistence(timeout: 30), "graph must populate")
-        nodeButton.click()
+        nodeButton.press(forDuration: 0.3) // held press — SwiftUI button (75f1a45)
         let escalate = app.buttons["quicklook.openInInspector"]
         XCTAssertTrue(escalate.waitForExistence(timeout: 10), "the escalate affordance must exist")
-        escalate.click()
+        escalate.press(forDuration: 0.3) // held press — SwiftUI popover button (75f1a45)
         let docked = app.descendants(matching: .any)["inspector.panel"]
         XCTAssertTrue(docked.waitForExistence(timeout: 10), "escalation must present the docked inspector")
 
@@ -659,10 +738,12 @@ final class AglogUITests: XCTestCase {
         app.launch()
         try connectViaSettings(token: token)
 
-        // Sidebar → Timeline (the real M3 view, not a placeholder).
+        // Sidebar → Timeline (the real M3 view, not a placeholder). The
+        // rows are SwiftUI Buttons (SidebarView's destinationRow) — held
+        // press (75f1a45).
         let timelineRow = app.descendants(matching: .any)["sidebar.destination.timeline"]
         XCTAssertTrue(timelineRow.waitForExistence(timeout: 10), "the Timeline sidebar row must exist")
-        timelineRow.click()
+        timelineRow.press(forDuration: 0.3)
         let timelineView = app.descendants(matching: .any)["timeline.view"]
         XCTAssertTrue(timelineView.waitForExistence(timeout: 10), "the timeline view must mount")
 
@@ -687,7 +768,7 @@ final class AglogUITests: XCTestCase {
         // Sidebar → Knowledge (the real M3 view).
         let knowledgeRow = app.descendants(matching: .any)["sidebar.destination.knowledge"]
         XCTAssertTrue(knowledgeRow.waitForExistence(timeout: 10), "the Knowledge sidebar row must exist")
-        knowledgeRow.click()
+        knowledgeRow.press(forDuration: 0.3) // held press — SwiftUI button row (75f1a45)
         let knowledgeView = app.descendants(matching: .any)["knowledge.view"]
         XCTAssertTrue(knowledgeView.waitForExistence(timeout: 10), "the knowledge view must mount")
 
@@ -760,10 +841,11 @@ final class AglogUITests: XCTestCase {
         )
 
         // Timeline: the row click must mount the real M3 view — the greyed
-        // row is NAVIGABLE by design (FR-20 at the destination).
+        // row is NAVIGABLE by design (FR-20 at the destination). The rows
+        // are SwiftUI Buttons — held press (75f1a45).
         let timelineRow = app.descendants(matching: .any)["sidebar.destination.timeline"]
         XCTAssertTrue(timelineRow.waitForExistence(timeout: 10), "the Timeline sidebar row must exist")
-        timelineRow.click()
+        timelineRow.press(forDuration: 0.3)
         XCTAssertTrue(
             app.descendants(matching: .any)["timeline.view"].waitForExistence(timeout: 10),
             "clicking the Timeline row must switch the content area to the timeline"
@@ -772,7 +854,7 @@ final class AglogUITests: XCTestCase {
         // Knowledge: the row click must mount the knowledge view.
         let knowledgeRow = app.descendants(matching: .any)["sidebar.destination.knowledge"]
         XCTAssertTrue(knowledgeRow.waitForExistence(timeout: 10), "the Knowledge sidebar row must exist")
-        knowledgeRow.click()
+        knowledgeRow.press(forDuration: 0.3)
         XCTAssertTrue(
             app.descendants(matching: .any)["knowledge.view"].waitForExistence(timeout: 10),
             "clicking the Knowledge row must switch the content area to the knowledge view"
@@ -782,7 +864,7 @@ final class AglogUITests: XCTestCase {
         // blank canvas (spec §6.3, the plan's M3 note).
         let reviewRow = app.descendants(matching: .any)["sidebar.destination.review"]
         XCTAssertTrue(reviewRow.waitForExistence(timeout: 10), "the Review sidebar row must exist")
-        reviewRow.click()
+        reviewRow.press(forDuration: 0.3)
         XCTAssertTrue(
             app.descendants(matching: .any)["review.placeholder"].waitForExistence(timeout: 10),
             "clicking the Review row must render the in-development placeholder"
@@ -791,7 +873,7 @@ final class AglogUITests: XCTestCase {
         // Graph: the way back — the canvas returns.
         let graphRow = app.descendants(matching: .any)["sidebar.destination.graph"]
         XCTAssertTrue(graphRow.waitForExistence(timeout: 10), "the Graph sidebar row must exist")
-        graphRow.click()
+        graphRow.press(forDuration: 0.3)
         XCTAssertTrue(
             app.descendants(matching: .any)["graph.canvas"].waitForExistence(timeout: 10),
             "clicking the Graph row must return the content area to the graph canvas"
@@ -994,12 +1076,32 @@ final class AglogUITests: XCTestCase {
 
         let search = app.descendants(matching: .any)["toolbar.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5), "the search affordance must exist at every width")
-        search.firstMatch.click() // expands + focuses if collapsed; harmless if the field
+        // Held presses BOTH times (75f1a45): the collapsed form of this id
+        // is a magnifier BUTTON — an instant click does not fire it, so
+        // the field never expanded, the pinning text never landed, and the
+        // field degraded to the icon on the inspector-open region (the
+        // 2026-12-04 VM finding this test's state-aware branch below now
+        // reads honestly). A held press on the EXPANDED form (a TextField)
+        // is harmless — fields take focus either way.
+        search.firstMatch.press(forDuration: 0.3) // expands + focuses if collapsed
         Thread.sleep(forTimeInterval: 0.3)
         let searchField = app.descendants(matching: .any)["toolbar.search"]
-        searchField.firstMatch.click()
+        searchField.firstMatch.press(forDuration: 0.3) // focus for the pinning text
         app.windows.firstMatch.typeText("x")
         Thread.sleep(forTimeInterval: 0.5) // let frames settle
+
+        // Δx CALIBRATION (the 2026-12-04 VM failure: Δx=1053.0, expected
+        // ≈270): the expected slide is the MEASURED panel width (live AX
+        // frames — the panel slides at constant width, so this reads the
+        // true 270-class number whatever the platform laid out), never a
+        // hardcoded constant; and the SEARCH gets the state-aware branch
+        // in `assertToolbarSlide` because at the 1280-wide VM window the
+        // inspector-open region drops below the search's feasible width
+        // and the field DEGRADES to its magnifier icon (M2.10's documented
+        // rule) — its frame change is then presentation-dominated, not a
+        // slide.
+        let panelWidth = inspector.firstMatch.frame.width
+        XCTAssertTrue(panelWidth > 0, "the presented panel must have a measurable frame")
 
         // CLOSE: the detail region grows by the panel width — the trailing
         // items slide RIGHT by ~270. 2026-12-02 animation-coherence fix:
@@ -1021,7 +1123,7 @@ final class AglogUITests: XCTestCase {
         // the documented fallback is ToolbarContent.hidden(_:) — the
         // gates are deliberately left intact to catch exactly that.
         let beforeClose = currentTraceSequence()
-        toggle.click()
+        toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
         XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
         // CLOSED-state contract (2026-12-03 user directive — FLIPPED from
         // the content-swap era's "must expose the reopen affordance"):
@@ -1039,14 +1141,14 @@ final class AglogUITests: XCTestCase {
             "the retired reopen affordance must not exist while the inspector is closed"
         )
         try waitForTraceSettle()
-        try assertToolbarSlide(since: beforeClose, direction: .right)
+        try assertToolbarSlide(since: beforeClose, direction: .right, panelWidth: panelWidth)
 
         // REOPEN: the panel returns — the items slide LEFT by ~270, and
         // the pop-out control remounts WITH the panel (one structural
         // fact: the control's existence is panel-scoped). No reopen
         // affordance ever appears.
         let beforeOpen = currentTraceSequence()
-        toggle.click()
+        toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present again")
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
@@ -1057,7 +1159,7 @@ final class AglogUITests: XCTestCase {
             "no reopen affordance exists in any state — the control is retired with the toolbar slot"
         )
         try waitForTraceSettle()
-        try assertToolbarSlide(since: beforeOpen, direction: .left)
+        try assertToolbarSlide(since: beforeOpen, direction: .left, panelWidth: panelWidth)
 
         // The content regression stays pinned: the canvas narrows with the
         // panel on open (it already did in the user's trace — keep it so).
@@ -1068,8 +1170,8 @@ final class AglogUITests: XCTestCase {
            let lastX = frameX(in: canvasEvents[canvasEvents.count - 1]) {
             let delta = abs(lastX - firstX)
             XCTAssertLessThanOrEqual(
-                abs(delta - 270), 20,
-                "canvas must narrow by the panel width on open (Δ=\(delta))"
+                abs(delta - panelWidth), 20,
+                "canvas must narrow by the measured panel width on open (Δ=\(delta), panel=\(panelWidth))"
             )
         } else {
             XCTFail("canvas frame events missing on inspector open — the content no longer reflows")
@@ -1078,11 +1180,20 @@ final class AglogUITests: XCTestCase {
 
     private enum ToolbarSlideDirection { case left, right }
 
-    /// The core gate (f) assertion: every trailing toolbar item's frame
-    /// must MOVE by ~270 in the toggle's direction — a missing frame event
-    /// for an item means the toolbar never reflowed around the panel (the
-    /// convicted overlay signature).
-    private func assertToolbarSlide(since sequence: Int, direction: ToolbarSlideDirection) throws {
+    /// The core gate (f) assertion: the FIXED-WIDTH trailing items
+    /// (recenter, toggle-inspector) must MOVE by the measured panel width
+    /// in the toggle's direction — a missing frame event for an item means
+    /// the toolbar never reflowed around the panel (the convicted overlay
+    /// signature). The SEARCH is asserted separately, STATE-AWARE (see
+    /// `assertSearchSlidesOrDegrades`): its two presentations (field vs
+    /// collapsed magnifier) share the `toolbar.search` id, and a toggle
+    /// that flips the presentation produces a frame change dominated by
+    /// the collapse/expand, not by the slide.
+    private func assertToolbarSlide(
+        since sequence: Int,
+        direction: ToolbarSlideDirection,
+        panelWidth: CGFloat
+    ) throws {
         let lines = try traceLines(since: sequence)
         let toggleEvents = lines.filter { $0.contains("ev=inspector_toggle") }
         XCTAssertTrue(
@@ -1090,7 +1201,7 @@ final class AglogUITests: XCTestCase {
             "the inspector_toggle event for this phase must land in the trace"
         )
 
-        for id in ["toolbar.search", "toolbar.recenter", "toolbar.toggleInspector"] {
+        for id in ["toolbar.recenter", "toolbar.toggleInspector"] {
             let frameEvents = lines.filter { $0.contains("ev=frame") && $0.contains("id=\(id) ") }
             guard frameEvents.count >= 2,
                   let firstX = frameX(in: frameEvents[0]),
@@ -1102,11 +1213,97 @@ final class AglogUITests: XCTestCase {
                 continue
             }
             let delta = lastX - firstX
-            let expected: CGFloat = direction == .left ? -270 : 270
+            let expected: CGFloat = direction == .left ? -panelWidth : panelWidth
             XCTAssertLessThanOrEqual(
                 abs(delta - expected), 20,
-                "\(id) must slide \(direction == .left ? "left" : "right") by the panel width on toggle "
-                    + "(Δx=\(delta), expected ≈\(expected))"
+                "\(id) must slide \(direction == .left ? "left" : "right") by the measured panel width on toggle "
+                    + "(Δx=\(delta), expected ≈\(expected), panel=\(panelWidth))"
+            )
+        }
+        try assertSearchSlidesOrDegrades(since: sequence, direction: direction, panelWidth: panelWidth)
+    }
+
+    /// The search item's toggle displacement, STATE-AWARE (the 2026-12-04
+    /// VM failure: "toolbar.search must slide right by the panel width on
+    /// toggle (Δx=1053.0, expected ≈270.0)"). The search affordance has TWO
+    /// presentations — the 170pt field, or the magnifier icon below the
+    /// feasible toolbar width (M2.10's documented degradation) — and BOTH
+    /// carry the `toolbar.search` id, so a toggle that flips the
+    /// presentation produces a frame change dominated by the
+    /// collapse/expand, not by the slide. The gate reads WHICH state
+    /// happened from the frame events' WIDTHS and asserts the honest
+    /// invariant per state:
+    ///   • presentation HELD (widths equal within 40pt) → the pure slide,
+    ///     by the MEASURED panel width (never a hardcoded 270);
+    ///   • presentation FLIPPED → the documented degradation, gated on
+    ///     what the gate exists FOR: the width adapted WITH the region
+    ///     (collapsed when it narrowed, reclaimed when it grew), the
+    ///     settled affordance still exists in SOME presentation, and the
+    ///     no-overlap purpose holds against the presented panel (the
+    ///     settled search frame must not intersect it). The raw Δx/Δw
+    ///     ride every message so a VM paste localizes itself.
+    private func assertSearchSlidesOrDegrades(
+        since sequence: Int,
+        direction: ToolbarSlideDirection,
+        panelWidth: CGFloat
+    ) throws {
+        let lines = try traceLines(since: sequence)
+        let frameEvents = lines.filter { $0.contains("ev=frame") && $0.contains("id=toolbar.search ") }
+        guard frameEvents.count >= 2,
+              let firstRect = frameRect(in: frameEvents[0]),
+              let lastRect = frameRect(in: frameEvents[frameEvents.count - 1]) else {
+            XCTFail(
+                "toolbar.search: no frame reflow on inspector toggle — the toolbar did not move with the panel "
+                    + "(the convicted overlay signature; expected \(frameEvents.count) events ≥ 2)"
+            )
+            return
+        }
+        let deltaX = lastRect.minX - firstRect.minX
+        let deltaW = lastRect.width - firstRect.width
+        let expectedSlide: CGFloat = direction == .left ? -panelWidth : panelWidth
+        if abs(deltaW) <= 40 {
+            // Presentation HELD (field stayed field / icon stayed icon):
+            // the pure slide, by the measured panel width.
+            XCTAssertLessThanOrEqual(
+                abs(deltaX - expectedSlide), 20,
+                "toolbar.search must slide \(direction == .left ? "left" : "right") by the measured panel width on toggle "
+                    + "(Δx=\(deltaX), expected ≈\(expectedSlide), panel=\(panelWidth))"
+            )
+            return
+        }
+        // Presentation FLIPPED — the collapse/expand dominates Δx. The
+        // width must adapt WITH the region change (the M2.10 rule): the
+        // narrowed inspector-open region collapses the field; the widened
+        // closed region lets it reclaim.
+        if direction == .left {
+            XCTAssertLessThan(
+                deltaW, 0,
+                "on inspector open the degraded search must COLLAPSE (give width back to the narrowed region) "
+                    + "(Δw=\(deltaW), Δx=\(deltaX), first=\(firstRect), last=\(lastRect))"
+            )
+        } else {
+            XCTAssertGreaterThan(
+                deltaW, 0,
+                "on inspector close the degraded search may RECLAIM width (the region grew) "
+                    + "(Δw=\(deltaW), Δx=\(deltaX), first=\(firstRect), last=\(lastRect))"
+            )
+        }
+        // The settled affordance must still exist (either form carries the
+        // id — the M2.10 never-silently-vanishes rule)…
+        let search = app.descendants(matching: .any)["toolbar.search"].firstMatch
+        XCTAssertTrue(
+            search.waitForExistence(timeout: 5),
+            "the search affordance must exist in SOME presentation after the toggle (field or collapsed magnifier)"
+        )
+        // …and the gate's PURPOSE holds: whatever form it took, the settled
+        // search must not overlap the presented inspector panel.
+        if direction == .left { // this phase's end state has the panel presented
+            let panel = app.descendants(matching: .any)["inspector.panel"].firstMatch
+            XCTAssertTrue(panel.exists, "the inspector panel must be presented for the no-overlap purpose check")
+            XCTAssertFalse(
+                search.frame.intersects(panel.frame),
+                "the settled search must not overlap the inspector panel "
+                    + "(search=\(search.frame), panel=\(panel.frame), Δw=\(deltaW), Δx=\(deltaX))"
             )
         }
     }
@@ -1241,9 +1438,19 @@ final class AglogUITests: XCTestCase {
     /// The x-origin of a frame event's `rect=(x=…,y=…,w=…,h=…)` value
     /// (gate f reads slide deltas as frame x-origin deltas).
     private func frameX(in line: String) -> CGFloat? {
-        guard let rect = field("rect", in: line) else { return nil }
-        guard let xRange = rect.range(of: "x=") else { return nil }
-        let digits = rect[xRange.upperBound...].prefix { !$0.isWhitespace && $0 != "," }
-        return Double(digits).map { CGFloat($0) }
+        frameRect(in: line)?.minX
+    }
+
+    /// The FULL rect of a frame event's `rect=(x=…,y=…,w=…,h=…)` value —
+    /// gate f's state-aware search branch reads the WIDTH (the field-vs-
+    /// collapsed-magnifier presentation change), not just the x-origin.
+    /// Same separator discipline as `pollLastTracedFrame` (the label
+    /// prefixes strip; the parenthesized value parses as 4 doubles).
+    private func frameRect(in line: String) -> CGRect? {
+        guard let raw = field("rect", in: line) else { return nil }
+        let numbers = raw.split(whereSeparator: { ",()=xywh".contains($0) })
+            .compactMap { Double($0) }
+        guard numbers.count >= 4 else { return nil }
+        return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
     }
 }

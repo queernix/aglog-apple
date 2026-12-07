@@ -55,6 +55,23 @@ final class AppModel {
     /// Return to Latest refreshes at head). Connection polling CONTINUES.
     var isRevisionComparisonPaused: (() -> Bool)?
 
+    /// The content-refetch seam a credential SAVE drives — wired by the app
+    /// scene (AglogApp) to `GraphModel.load()`, the SAME generation-guarded
+    /// fetch() path every banner Retry drives: the fetch re-queries through
+    /// the REBUILT client (the token just landed), a superseded in-flight
+    /// fetch returns silently, and the newest fetch wins. Fires ONLY on a
+    /// NON-EMPTY token change; a CLEAR resets state instead (see the
+    /// `tokenDidExternallyChange` handler).
+    ///
+    /// WIREFIX 2026-12-04 (the tcpdump of the failing VM suite): the save
+    /// rebuilt the client but NOTHING re-queried — zero /graph requests
+    /// followed the Settings save, and the launch-401 full-screen error
+    /// state ("Couldn't load the graph / unauthorized: missing or invalid
+    /// bearer token / Retry") stayed until the user noticed the Retry
+    /// button. This hook is the missing half: type credentials → close
+    /// Settings → the graph refetches itself.
+    var refetchGraph: (() -> Void)?
+
     init(
         config: AppConfig,
         clientFactory: @MainActor @escaping (AppConfig) -> any AglogServicing = { config in
@@ -74,9 +91,36 @@ final class AppModel {
         // First-user auth fix: token edits (Settings SecureField binds the setter
         // directly) must rebuild the client, or every retry probes with the
         // launch-time tokenless client → 401 "missing or invalid bearer token".
+        //
+        // WIREFIX 2026-12-04 — the rebuild ALONE was only half the fix (the
+        // tcpdump of the failing VM suite proved the dead end: launch tokenless
+        // → /graph 401 → full-screen error state → the user types credentials
+        // in Settings → the client rebuilds → ZERO /graph requests follow →
+        // the graph stays blank until the user notices the Retry button):
+        //   • a CLEAR (empty save / keychain removal) must NOT refetch — the
+        //     tokenless client cannot authorize anything; reset the
+        //     connection surface honestly and let the poll's next probe
+        //     re-report the truth;
+        //   • a SAVE must PROBE /meta (the connection state flips through the
+        //     fresh token — and the .connected flip refreshes the projects
+        //     list through ContentView's state observer) and FIRE the scene's
+        //     `refetchGraph` hook (AglogApp wires it to GraphModel.load()).
+        //     The SecureField fires the setter per keystroke; each fire
+        //     rebuilds the client (the existing behavior — the Keychain write
+        //     also runs per edit) and the fetch's generation guard keeps the
+        //     LAST fetch the winner, so a typing sequence is correct end to
+        //     end and only the completed token's fetch can land populated.
         config.tokenDidExternallyChange = { [weak self] in
             guard let self else { return }
             self.client = self.clientFactory(self.config)
+            guard !self.config.token.isEmpty else {
+                self.meta = nil
+                self.state = .idle
+                self.lastError = nil
+                return
+            }
+            Task { await self.probeOnce() }
+            self.refetchGraph?()
         }
     }
 

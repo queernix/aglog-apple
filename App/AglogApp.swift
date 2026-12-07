@@ -38,14 +38,26 @@ struct AglogApp: App {
         let history = HistoryModel(service: { model.service })
         _historyModel = State(initialValue: history)
         model.isRevisionComparisonPaused = { history.isPinned }
-        _graphModel = State(initialValue: GraphModel(
+        let graph = GraphModel(
             service: { model.service },
             semanticK: config.semanticK,
             persistSemanticK: { config.semanticK = $0 },
             distributionMethod: config.distributionMethod,
             persistDistributionMethod: { config.distributionMethod = $0 },
             revisionRef: { history.pinnedRef }
-        ))
+        )
+        _graphModel = State(initialValue: graph)
+        // WIREFIX 2026-12-04 (the tcpdump of the failing VM suite): the
+        // token save in Settings rebuilt the client but NOTHING refetched —
+        // zero /graph requests followed the save, and the graph stayed on
+        // its launch-401 full-screen error state until the user clicked
+        // Retry. The scene wires AppModel's credential hook to the graph's
+        // ONE refetch path (load() — the same generation-guarded fetch()
+        // every Retry drives, so the newest fetch wins and the viewport is
+        // never auto-fitted): type credentials → close Settings → the graph
+        // populates itself. A token CLEAR does not fire this hook (AppModel
+        // resets the connection surface instead).
+        model.refetchGraph = { Task { await graph.load() } }
         _inspectorModel = State(initialValue: InspectorModel(
             service: { model.service },
             revisionRef: { history.pinnedRef }

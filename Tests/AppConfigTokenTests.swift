@@ -122,4 +122,188 @@ struct AppConfigTokenTests {
         wired.token = "abc123"
         #expect(wired.tokenStoreError == nil) // a successful save clears the warning
     }
+
+    // MARK: - The wire-proven first-run refetch regression (2026-12-04)
+
+    /// The tcpdump's unit-test form: a server that 401s every read until the
+    /// expected token reaches the (rebuilt) client, then answers — recording
+    /// every /meta and /graph call. `presentedToken` is set by the injected
+    /// clientFactory on each rebuild, so it also proves the rebuild carried
+    /// the config's CURRENT token.
+    @MainActor
+    final class TokenGatedService: AglogServicing {
+        /// The token the server accepts (`nil` = nothing is accepted).
+        var requiredToken: String? = "tok2"
+        /// The token the current client presents (set per client rebuild).
+        var presentedToken: String?
+        private(set) var metaAttempts = 0
+        private(set) var graphAttempts = 0
+
+        private var authorized: Bool { presentedToken == requiredToken }
+
+        private static let unauthorized = AglogAPIError(
+            code: .unauthorized, message: "missing or invalid bearer token", httpStatusCode: 401
+        )
+
+        func meta() async throws -> Meta {
+            metaAttempts += 1
+            guard authorized else { throw Self.unauthorized }
+            return try Fixtures.decode(Meta.self, from: "meta.json")
+        }
+
+        func revisions(limit: Int?) async throws -> [RevisionInfo] { [] }
+
+        func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload {
+            graphAttempts += 1
+            guard authorized else { throw Self.unauthorized }
+            return try Fixtures.decode(GraphPayload.self, from: "graph.json")
+        }
+
+        func document(id: String, ref: String?) async throws -> AglogDocument {
+            try JSONDecoder().decode(AglogDocument.self, from: try await rawDocument(id: id, ref: ref))
+        }
+
+        func rawDocument(id: String, ref: String?) async throws -> Data {
+            Data(#"{"@id": "\#(id)", "@type": "Concept", "label": "stub"}"#.utf8)
+        }
+
+        func projects(ref: String?) async throws -> [ProjectSummary] { [] }
+
+        func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline {
+            try Fixtures.decode(Timeline.self, from: "timeline.json")
+        }
+
+        func workstream(project: String, days: Int?, ref: String?) async throws -> Data { Data() }
+
+        func review(days: Int?, ref: String?) async throws -> ReviewReport {
+            try Fixtures.decode(ReviewReport.self, from: "review.json")
+        }
+
+        func cluster(k: Int?) async throws -> ClusterResponse {
+            try Fixtures.decode(ClusterResponse.self, from: "cluster.json")
+        }
+
+        func link(_ request: LinkRequest) async throws -> LinkResponse {
+            try JSONDecoder().decode(LinkResponse.self, from: Data(#"{"result": "linked"}"#.utf8))
+        }
+    }
+
+    /// Bounded wait for the hook's unstructured refetch/probe task to land on
+    /// the main actor (the test yields via sleep; the MainActor task runs).
+    private func waitUntil(
+        _ deadlineSeconds: TimeInterval = 5,
+        _ poll: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(deadlineSeconds)
+        while !poll() && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// THE FIRST-USER AUTH BUG'S SECOND HALF (wire-proven 2026-12-04: the
+    /// tcpdump of the failing VM suite showed ZERO /graph requests after
+    /// the Settings token save — the save rebuilt the client but NOTHING
+    /// re-queried, so the launch-401 full-screen error state was the only
+    /// surface until the user noticed the Retry button). The scene's hook
+    /// wiring (AglogApp's exact shape) is simulated here: AppModel exposes
+    /// `refetchGraph`, the scene points it at `GraphModel.load()`, and the
+    /// token SAVE must drive the refetch through the REBUILT client — the
+    /// same generation-guarded fetch() path every Retry drives.
+    @Test("Token save after the launch-401 error state refetches the graph (wire-proven)")
+    func tokenSaveAfterFailedGraphPhaseRefetches() async throws {
+        let config = Self.freshConfig()
+        defer { Self.cleanup() }
+        let service = TokenGatedService()
+        let model = AppModel(config: config) { config in
+            // The client-rebuild contract: every rebuilt client presents the
+            // config's CURRENT token to the service.
+            service.presentedToken = config.token.isEmpty ? nil : config.token
+            return service
+        }
+        // The scene wiring under test — AglogApp's exact shape.
+        let graph = GraphModel(service: { model.service })
+        model.refetchGraph = { Task { await graph.load() } }
+
+        // Launch phase (tokenless): the graph fetch 401s into the
+        // full-screen error state — payload nil + .failed (the wire-proven
+        // surface).
+        await graph.load()
+        guard case .failed(let message) = graph.phase else {
+            Issue.record("expected the tokenless fetch to fail, got \(graph.phase)")
+            return
+        }
+        #expect(message.contains("missing or invalid bearer token"))
+        #expect(graph.payload == nil)
+        #expect(service.graphAttempts == 1)
+
+        // The user types the token in Settings (the SecureField binding's
+        // write — the exact wire-proven event).
+        config.token = "tok2"
+
+        // The save must refetch through the fresh client (bounded wait for
+        // the hook's unstructured task — the same main-actor scheduling the
+        // app runs under).
+        try await waitUntil { service.graphAttempts >= 2 }
+        #expect(
+            service.graphAttempts >= 2,
+            "the token save must refetch the graph — at HEAD zero /graph requests followed the save (the wire proof)"
+        )
+        #expect(service.presentedToken == "tok2", "the refetch ran through the REBUILT client")
+        #expect(graph.phase == .populated, "the refetch recovers the error state WITHOUT the Retry button")
+    }
+
+    /// The CLEAR counterpart: an EMPTY save (the Settings SecureField
+    /// cleared / the keychain item removed) must NOT refetch — the
+    /// tokenless client cannot authorize anything, so a fetch would be a
+    /// doomed 401 round trip. The connection surface resets honestly
+    /// instead (the poll loop's next probe re-reports the truth).
+    @Test("Token CLEAR resets the connection surface and does NOT refetch")
+    func tokenClearResetsStateWithoutRefetching() async throws {
+        let config = Self.freshConfig()
+        defer { Self.cleanup() }
+        let service = TokenGatedService()
+        let model = AppModel(config: config) { config in
+            service.presentedToken = config.token.isEmpty ? nil : config.token
+            return service
+        }
+        let graph = GraphModel(service: { model.service })
+        model.refetchGraph = { Task { await graph.load() } }
+
+        await graph.load() // the launch 401 (tokenless)
+        #expect(service.graphAttempts == 1)
+        config.token = "tok2" // the save → the hook's refetch → populated
+        try await waitUntil { service.graphAttempts >= 2 }
+        #expect(graph.phase == .populated)
+
+        // The clear: no refetch may fire, and the connection surface resets.
+        config.token = ""
+        try await Task.sleep(for: .milliseconds(200)) // let any stray task land
+        #expect(service.graphAttempts == 2, "a clear must NOT refetch — no doomed 401 round trip")
+        #expect(model.state == .idle, "the clear resets the connection surface (unknown until probed)")
+        #expect(model.meta == nil)
+        #expect(model.lastError == nil)
+    }
+
+    /// The save also PROBES /meta so the connection state flips honestly
+    /// through the fresh token: the launch-time tokenless probe reported
+    /// disconnected; the fresh token's own probe result is the truth now.
+    @Test("Token save probes /meta so the connection state flips honestly")
+    func tokenSaveProbesConnectionState() async throws {
+        let config = Self.freshConfig()
+        defer { Self.cleanup() }
+        let service = TokenGatedService()
+        let model = AppModel(config: config) { config in
+            service.presentedToken = config.token.isEmpty ? nil : config.token
+            return service
+        }
+        #expect(model.state == .idle)
+        await model.probeOnce() // the launch-time tokenless probe: 401
+        #expect(model.state == .disconnected)
+        #expect(service.metaAttempts == 1)
+
+        config.token = "tok2"
+        try await waitUntil { service.metaAttempts >= 2 }
+        #expect(service.metaAttempts >= 2, "the save must probe /meta through the rebuilt client")
+        #expect(model.state == .connected, "the connection state flips to connected through the fresh token")
+    }
 }
