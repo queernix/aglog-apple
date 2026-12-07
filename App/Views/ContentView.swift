@@ -66,13 +66,16 @@ enum Destination: String, Hashable, CaseIterable, Identifiable {
 /// width on toggle. The column width stays pinned to 270 so the
 /// acceptance grep reads a deterministic ~270 delta.
 ///
-/// 2026-12-03 USER DIRECTIVE — THE M2.10 SECTION CLAIM IS RETIRED: the
-/// pop-out escalation moved out of the window toolbar into the docked
-/// panel's own chrome (`inspectorPanelHeader`), and the inspector's
-/// toolbar-section ToolbarItem is REMOVED in BOTH states
-/// (unconditionally — not the falsified state-conditional flip). The
-/// full honest note — including the unverified M2.9 no-claim consequence
-/// and the top-alignment connection — lives at the `.inspector` below.
+/// 2026-12-03 USER DIRECTIVE — THE VISIBLE CLAIM IS RETIRED: the pop-out
+/// escalation moved out of the window toolbar into the docked panel's
+/// own chrome (`inspectorPanelHeader`), where it stays. 2026-12-07: the
+/// no-claim risk MATERIALIZED (user hardware + att5 + UITests:1209 —
+/// the panel covered the trailing toolbar items, zero reflow), so the
+/// probe-proven fix restores the SECTION claim as ONE unconditional
+/// HIDDEN ToolbarItem declared by the inspector's own content: the
+/// section stays reserved, nothing renders. The full honest note — the
+/// verdict, the glassprobe mechanism, and the top-alignment connection —
+/// lives at the `.inspector` below.
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
     /// The graph scene's model, created by `AglogApp` (M2.7) so the menu bar
@@ -379,50 +382,74 @@ struct ContentView: View {
         // the split view lays out around — the user's trace already proved
         // the CONTENT narrows by it (canvas frames track the panel).
         //
-        // 2026-12-03 USER DIRECTIVE — THE M2.10 SECTION CLAIM IS RETIRED:
-        // the pop-out escalation "is an affordance OF the inspector (it
+        // 2026-12-03 USER DIRECTIVE — THE VISIBLE CLAIM IS RETIRED: the
+        // pop-out escalation "is an affordance OF the inspector (it
         // tears the inspector off into its own window), so it belongs
         // inside the inspector's sub-view, not the main window's
-        // toolbar." It now lives in the docked panel's own chrome
-        // (`inspectorPanelHeader` below), and the inspector's
-        // toolbar-section ToolbarItem is REMOVED — permanently, in BOTH
-        // states. This is NOT the falsified d91cd95 structural flip (a
-        // CONDITIONAL, state-dependent insertion — the un-animated-pop
-        // culprit): the item is gone UNCONDITIONALLY; the toolbar simply
-        // has one fewer item in both states and no state-dependent
-        // transition exists.
+        // toolbar." It lives in the docked panel's own chrome
+        // (`inspectorPanelHeader` below) and STAYS there — the fix below
+        // restores NO affordance to the window toolbar.
         //
-        // DISCLOSED, UNVERIFIED CONSEQUENCE — the M2.9 conviction this
-        // removal rides past (kept honest here): WWDC23-10161's rule is
-        // that an inspector declaring NO toolbar content claims NO
-        // toolbar section ("the split view's toolbar spans to the
-        // window's trailing edge and the full-height panel covers its
-        // trailing items" — the 5th report), which is exactly why M2.10
-        // added the claim. Whether macOS 26.7 still lays the un-claimed
-        // construction out that way is NOT verifiable from the headless
-        // context (SwiftUI windows never render there); the XCUI gates
-        // that arbitrate are the no-intersection gate and the
+        // 2026-12-07 VERDICT — THE DISCLOSED RISK MATERIALIZED: the
+        // "unverified consequence" did not stay hypothetical. On user
+        // hardware the att5 AX dump and UITests:1209 ("no frame reflow
+        // on inspector toggle — the toolbar did not move with the
+        // panel") convicted the retired-claim build: with the inspector
+        // presented, the trailing toolbar items rendered INSIDE the
+        // inspector's x-range — the panel covered them, ZERO toolbar
+        // reflow on toggle. WWDC23-10161's rule is CONFIRMED on this
+        // OS: an inspector whose content declares NO toolbar content
+        // claims NO toolbar section ("the split view's toolbar spans
+        // to the window's trailing edge and the full-height panel
+        // covers its trailing items" — the 5th report).
+        //
+        // THE MECHANISM, PROVEN BY THE PROBE (glassprobe — a
+        // pure-platform probe whose header carries the full experiment
+        // log and verdict table, at
+        // /Volumes/Development/hermes-rw/aglog-artifacts/glassprobe/
+        // Sources/glassprobe/main.swift): the macOS 26 (Liquid Glass)
+        // toolbar engine — the engine a macOS-26-target app like this
+        // one runs (Package.swift pins .macOS("26.0")); a deployment
+        // target BELOW 26 runs the LEGACY engine, which always reserves
+        // the space, and earlier experiments that looked fine were
+        // artifacts of that — reserves the inspector's toolbar section
+        // ONLY when the inspector's own content declares toolbar
+        // content. Probe verdict, hidden treatment: ONE
+        // ToolbarItem { Image }.hidden() declared by the inspector's
+        // content → section claimed, NOTHING rendered, both states
+        // clean (open: the trailing items reflow LEFT of the panel;
+        // closed: no phantom glyph at the trailing end).
+        //
+        // THE FIX — the hidden claim is no longer the documented
+        // FALLBACK, it IS the construction: ONE UNCONDITIONAL hidden
+        // item, declared by the inspector's own content below (the
+        // WWDC23-10161 placement). UNCONDITIONAL keeps the d91cd95
+        // conviction held — the item exists IDENTICALLY in both
+        // presented/dismissed states, no state-dependent toolbar
+        // content, no structural flip on toggle — and .hidden() renders
+        // nothing in either state, so the window toolbar gained no
+        // visible affordance (the pop-out remains the panel's chrome,
+        // per the directive above). The XCUI gates arbitrate the
+        // geometry on the VM harness: the no-intersection gate and the
         // toolbar-slide assertions
         // (testToolbarGeometryNoOverlapSearchTrailingAndBounded,
-        // testToolbarItemsShiftByPanelWidthOnInspectorToggle). If the
-        // 5th-report geometry returns, the documented fallback is
-        // `ToolbarContent.hidden(_:)` — Apple's item-level hide; whether
-        // a hidden item keeps the section CLAIMED is its own unverified
-        // question (the glassprobe scratch app carries a hiddenitem
-        // treatment ready to run).
+        // testToolbarItemsShiftByPanelWidthOnInspectorToggle).
         //
-        // THE SAME RETIREMENT IS THE TOP-ALIGNMENT FIX (2026-12-03
-        // report: "the top of the inspector is also not aligned with the
-        // top of the window" — the panel's rounded top started a band
-        // below the toolbar while the canvas started flush): NO app-code
-        // top padding or spacing exists on the inspector path (the
-        // app-level banners sit ABOVE the split view and push canvas and
-        // panel EQUALLY; the panel content mounts with no padding of its
-        // own) — the band was the platform's reserved strip above the
-        // panel, held by the claimed section. Releasing the claim lets
-        // the panel hang from the window content's top; the XCUI
-        // top-alignment gate (Δy ≤ 12 vs the canvas top) pins that
-        // contract.
+        // TOP ALIGNMENT (2026-12-03 report: "the top of the inspector
+        // is also not aligned with the top of the window" — the panel's
+        // rounded top started a band below the toolbar while the canvas
+        // started flush): NO app-code top padding or spacing exists on
+        // the inspector path (the app-level banners sit ABOVE the
+        // split view and push canvas and panel EQUALLY; the panel
+        // content mounts with no padding of its own) — the band was the
+        // platform's rendering strip for the VISIBLE claim glyph.
+        // 2026-12-07 probe finding, superseding the 2026-12-03 theory
+        // that the strip was "held by the claimed section": with the
+        // claim HIDDEN the panel still hangs flush from the window
+        // content's top (probe capture: panel top flush, no band) — the
+        // hidden item reserves the toolbar SECTION (the horizontal
+        // reflow) without the panel-top strip. The XCUI top-alignment
+        // gate (Δy ≤ 12 vs the canvas top) still pins the contract.
         .inspector(isPresented: $model.inspectorPresented) {
             // The panel's own chrome (2026-12-03 user directive): the
             // Tier-3 pop-out escalation lives IN the panel — a header row,
@@ -435,6 +462,29 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 inspectorPanelHeader
                 InspectorView(model: inspectorModel, rootID: model.selection)
+            }
+            // THE SECTION CLAIM (2026-12-07, probe-verified — the verdict
+            // note above the `.inspector` carries the full story): the ONE
+            // hidden, UNCONDITIONAL ToolbarItem WWDC23-10161 requires the
+            // INSPECTOR'S OWN CONTENT to declare so the v26 toolbar engine
+            // reserves the inspector's toolbar SECTION — without it the
+            // toolbar spans to the window's trailing edge and the panel
+            // COVERS the trailing items (the convicted overlap). The item
+            // exists IDENTICALLY in both presented/dismissed states — no
+            // state-dependent toolbar content, no structural flip on
+            // toggle (the d91cd95 conviction) — and .hidden() renders
+            // nothing in either state (probe: no phantom glyph closed).
+            // The content is a plain Image with NO action and NO
+            // identifier — NOT the pop-out affordance and NOT its
+            // duplicate: the visible pop-out remains the panel's own
+            // chrome (`inspectorPanelHeader`, the standing 2026-12-03
+            // user directive); this item is pure platform mechanism — it
+            // reserves the section and renders nothing.
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Image(systemName: "rectangle.on.rectangle")
+                }
+                .hidden()
             }
             .inspectorColumnWidth(270)
             // M2.8 evidence: the inspector panel's global frame (the
@@ -477,10 +527,12 @@ struct ContentView: View {
         // platform's intended one: the inspector sits at the split view's
         // ROOT (WWDC23-10161's outside-navigation construction; current
         // 2026 guidance: "apply the modifier to the root of the split
-        // view"). [2026-12-03: the inspector no longer declares toolbar
+        // view"). [2026-12-03: the inspector stopped declaring toolbar
         // content — the pop-out moved into the panel's chrome and the
-        // section claim is retired; see the honest-risk note at the
-        // `.inspector` above.] The one
+        // section claim was retired; 2026-12-07: the claim is BACK as one
+        // unconditional HIDDEN item (the verdict note at the `.inspector`
+        // above carries the full story); the pop-out stays in the panel's
+        // chrome.] The one
         // developer seam — the CONDITIONAL d91cd95 added to the item —
         // stands convicted by the ANIMATION evidence, not by the
         // visibility catch it fixed: the user's ms trace (taken on the
