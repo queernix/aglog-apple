@@ -162,14 +162,26 @@ struct InspectorTests {
         let referenceFields = Set(DocumentReferences.references(in: session).map(\.field))
         #expect(!referenceFields.contains("Parent"))
 
-        // The default graph view physically cannot render telemetry: /graph nodes
-        // carry only id/type/label (spec §3.2) — asserted against the raw wire.
+        // The default graph view physically cannot render telemetry: /graph
+        // nodes carry only the display shape id/type/label (spec §3.2) —
+        // plus, since migration 006 (cfa0cce), the Actor nodes' optional
+        // identities/operated_by tenancy fields (ignored by GraphNode; the
+        // inspector display is a queued feature). Telemetry keys appear
+        // NOWHERE on the wire — asserted against the raw fixture bytes.
         let graphData = try Fixtures.data("graph.json")
         let wire = try #require(
             try JSONSerialization.jsonObject(with: graphData) as? [String: Any]
         )
         let nodes = try #require(wire["nodes"] as? [[String: Any]])
-        #expect(nodes.allSatisfy { Set($0.keys) == ["id", "type", "label"] })
+        #expect(nodes.allSatisfy {
+            Set($0.keys).isSubset(of: ["id", "type", "label", "identities", "operated_by"])
+        })
+        // The new Actor fields are exercised: the corpus agent carries its
+        // identity handles and its operated_by owner reference.
+        let agent = nodes.first { $0["id"] as? String == "Actor/hermes" }
+        #expect(agent?["identities"] != nil)
+        #expect(agent?["operated_by"] as? String == "Actor/jamie")
+        #expect(nodes.allSatisfy { Set($0.keys).isDisjoint(with: ["model", "provider"]) })
     }
 
     // MARK: - Drill-down stack (FR-2, unbounded)

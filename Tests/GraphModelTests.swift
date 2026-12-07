@@ -85,7 +85,9 @@ struct GraphModelTests {
 
         #expect(model.phase == .populated)
         #expect(model.visibleNodes.count == 14)
-        #expect(model.visibleLinks.count == 23)
+        // 24 links: the migration-006 operated_by tenancy edge joined the
+        // fixture wire (cfa0cce).
+        #expect(model.visibleLinks.count == 24)
         // Layout positions exist for every fetched node (normalized canvas).
         for node in graph.nodes {
             let position = try #require(model.position(of: node.id))
@@ -161,7 +163,7 @@ struct GraphModelTests {
         // Toggling back restores the full graph.
         model.setTypeVisible(.activity, true)
         #expect(model.visibleNodes.count == 14)
-        #expect(model.visibleLinks.count == 23)
+        #expect(model.visibleLinks.count == 24)
     }
 
     @Test func danglingLinksAreTolerated() async throws {

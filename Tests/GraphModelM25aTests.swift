@@ -91,12 +91,12 @@ struct GraphModelM25aTests {
             #expect(model.position(of: node.id) != nil, "no laid-out position for \(node.id)")
         }
         // Edges rewire to super-nodes (see GraphAggregationTests for counts).
-        #expect(model.displayLinks.count == 15)
+        #expect(model.displayLinks.count == 16)
 
         // Back to None restores the raw graph.
         await model.setGrouping(.none)
         #expect(model.displayNodes.count == 14)
-        #expect(model.displayLinks.count == 23)
+        #expect(model.displayLinks.count == 24)
     }
 
     // M2.6: the semantic-mode tests moved to GraphModelM26Tests — the mode
@@ -251,7 +251,7 @@ struct GraphModelM25aTests {
         // Select All restores the full graph.
         await model.setAllTypesVisible(true)
         #expect(model.displayNodes.count == 14)
-        #expect(model.displayLinks.count == 23)
+        #expect(model.displayLinks.count == 24)
     }
 
     @Test func deselectAllComposesWithGroupingAndSearch() async {

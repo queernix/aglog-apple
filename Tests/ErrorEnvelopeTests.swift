@@ -34,11 +34,16 @@ struct ErrorEnvelopeTests {
             + "mentions, parent, part_of, produced, project, related_to, repositories, "
             + "repository, session, supersedes)"
         #expect(envelope.message == expected)
-        // The wire message enumerates exactly the 15-rel normative set (spec §3.2,
-        // + co_mention at d225d05).
-        for rel in LinkRel.allCases {
+        // The wire message enumerates exactly the 15 user-linkable rels (spec
+        // §3.2, + co_mention at d225d05). operated_by (migration 006) is
+        // DELIBERATELY absent: "/link's whitelist is deliberately unchanged:
+        // tenancy is structural provenance, not curatable" (spec §8,
+        // migration 006) — set by adoption, never `aglog link`, so the
+        // fixture's allowed-list message is unchanged at cfa0cce.
+        for rel in LinkRel.allCases where rel != .operatedBy {
             #expect(envelope.message.contains(rel.rawValue))
         }
+        #expect(!envelope.message.contains("operated_by"))
     }
 
     @Test func serverErrorIsExercisedWithAStubbedPayload() throws {

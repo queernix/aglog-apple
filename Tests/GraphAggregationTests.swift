@@ -97,8 +97,10 @@ struct GraphAggregationTests {
         // Dedupe: three activities' session edges collapse into one group→s1
         // edge (plus one for s2).
         #expect(agg.links.filter { $0.rel == .session }.count == 2)
-        // 23 wire links → 15 rendered (8 dropped as intra-group, 3 deduped).
-        #expect(agg.links.count == 15)
+        // 24 wire links → 16 rendered (5 dropped as intra-group, 3 deduped;
+        // the migration-006 operated_by Actor→Actor tenancy edge RENDERS —
+        // actors never group by session, so both endpoints stay individuals).
+        #expect(agg.links.count == 16)
         // No duplicates survive.
         let keys = agg.links.map { "\($0.source)→\($0.target):\($0.rel.rawValue)" }
         #expect(keys.count == Set(keys).count)

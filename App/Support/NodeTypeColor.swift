@@ -55,11 +55,19 @@ enum NodeTypeColor {
 /// (migration 004) renders with the undirected-affinity family — grouped
 /// with `related_to`/`part_of`, solid: the spec calls it undirected
 /// Project↔Project affinity (the changelog's "provenance edge" refers to
-/// its write-time DERIVATION, not lineage rendering).
+/// its write-time DERIVATION, not lineage rendering). `operated_by`
+/// (migration 006) renders with the ACTOR family — grouped with
+/// `actor`/`actors`, orange, solid: the spec calls it "the tenancy edge —
+/// the human actor whose context an agent runs in", an Actor→Actor
+/// ownership edge (agent = source, owner = target; DIRECTED, the
+/// triple-direction rule holds — unlike co_mention's undirected affinity).
+/// Solid because it is live tenancy, not history — "tenancy rides the
+/// edge, never a re-mint" — so dashed stays lineage-only (`supersedes`,
+/// `parent`).
 enum EdgeColor {
     static func color(for rel: LinkRel) -> Color {
         switch rel {
-        case .actor, .actors: .orange
+        case .actor, .actors, .operatedBy: .orange
         case .project: .teal
         case .session, .parent: .indigo
         case .mentions, .about: .green
@@ -72,7 +80,8 @@ enum EdgeColor {
     }
 
     /// Lineage edges draw dashed to distinguish them at a glance
-    /// (`supersedes`, `parent` only — never `co_mention`).
+    /// (`supersedes`, `parent` only — never `co_mention`, never
+    /// `operated_by`: tenancy is live ownership, not history).
     static func isDashed(_ rel: LinkRel) -> Bool {
         rel == .supersedes || rel == .parent
     }

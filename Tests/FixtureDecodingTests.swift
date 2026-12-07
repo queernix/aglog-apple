@@ -48,26 +48,38 @@ struct FixtureDecodingTests {
         #expect(meta.revision == "")
     }
 
-    @Test func graphFixtureDecodesAllEightNodeTypesAndFourteenOfFifteenRels() throws {
+    @Test func graphFixtureDecodesAllEightNodeTypesAndFifteenOfSixteenRels() throws {
         let graph = try Fixtures.decode(GraphPayload.self, from: "graph.json")
         // 14 nodes: 2 Actor, 1 Project, 2 Session, 4 Activity, 2 Knowledge,
         // 1 Concept, 1 Artifact, 1 Repository — the fixture exercises all 8 node types.
+        // The Actor nodes also carry the migration-006 node fields
+        // (identities/operated_by) — unknown keys to GraphNode by design
+        // (spec §3.1 additive tolerance; the inspector display is queued).
         #expect(graph.nodes.count == 14)
         let types = Set(graph.nodes.map(\.type))
         #expect(types == Set(NodeType.allCases))
-        // 23 links exercising 14 of the 15 rels (spec §3.2 normative link.rel
-        // set). co_mention (migration 004) is ABSENT by corpus design: pairs
-        // derive only when ONE write references 2+ existing projects, and the
-        // fixture corpus holds a single project — its decode gate lives in
-        // CoMentionTests.
-        #expect(graph.links.count == 23)
+        // 24 links exercising 15 of the 16 rels (spec §3.2 normative link.rel
+        // set). operated_by (migration 006, cfa0cce) is PRESENT: the corpus
+        // agent actor is operated by its human owner. co_mention (migration
+        // 004) is ABSENT by corpus design: pairs derive only when ONE write
+        // references 2+ existing projects, and the fixture corpus holds a
+        // single project — its decode gate lives in CoMentionTests.
+        #expect(graph.links.count == 24)
         let rels = Set(graph.links.map(\.rel))
         #expect(rels == Set(LinkRel.allCases.filter { $0 != .coMention }))
-        #expect(LinkRel.allCases.count == 15)
+        #expect(LinkRel.allCases.count == 16)
         // Spot-check identity + direction (source = subject, target = object).
         let sacct = graph.nodes.first { $0.id == "Concept/sacct" }
         #expect(sacct?.type == .concept)
         #expect(sacct?.label == "sacct")
+        // operated_by tenancy direction (migration 006): the AGENT actor is
+        // the source, the HUMAN owner the target — directed; the
+        // triple-direction rule holds (unlike co_mention's undirected
+        // affinity, whose canonical direction is a storage detail).
+        let tenancy = graph.links.filter { $0.rel == .operatedBy }
+        #expect(tenancy.count == 1)
+        #expect(tenancy[0].source == "Actor/hermes")
+        #expect(tenancy[0].target == "Actor/jamie")
         // Deviation-edge rule fixture evidence: a4→jamie renders `actors` because jamie
         // deviates from the session primary (hermes); a1 (attributed solely to the
         // session primary) emits NO actors link (spec §3.2).
