@@ -1181,14 +1181,31 @@ final class AglogUITests: XCTestCase {
     private enum ToolbarSlideDirection { case left, right }
 
     /// The core gate (f) assertion: the FIXED-WIDTH trailing items
-    /// (recenter, toggle-inspector) must MOVE by the measured panel width
-    /// in the toggle's direction — a missing frame event for an item means
-    /// the toolbar never reflowed around the panel (the convicted overlay
-    /// signature). The SEARCH is asserted separately, STATE-AWARE (see
+    /// (recenter, toggle-inspector) must MOVE with the panel — a missing
+    /// frame event for an item means the toolbar never reflowed around
+    /// the panel (the convicted overlay signature). The SEARCH is
+    /// asserted separately, STATE-AWARE (see
     /// `assertSearchSlidesOrDegrades`): its two presentations (field vs
     /// collapsed magnifier) share the `toolbar.search` id, and a toggle
     /// that flips the presentation produces a frame change dominated by
     /// the collapse/expand, not by the slide.
+    ///
+    /// 2026-12-07 VM FINDING — the fixed items are NOT immune to the
+    /// search's presentation flip (the assumption that only the search
+    /// needed state-awareness is retired, convicted by exact
+    /// arithmetic): the SAME toggle transaction that shrinks the toolbar
+    /// section by the panel width also narrows the canvas, and the
+    /// canvas-width-driven `updateSearchPresentation()` (M2.10) flips
+    /// the search field to its magnifier button (or expands it back) —
+    /// and the fixed items sit LEFT of the trailing-most search, so they
+    /// shift by that freed/reclaimed width too. The VM run failed as
+    /// "toolbar.recenter must slide right by the measured panel width on
+    /// toggle (Δx=89.0, expected ≈270.0, panel=270.0)": expected 270 −
+    /// search width change 181 = observed Δx 89. The fixed items'
+    /// expectation is therefore state-aware like the search's own
+    /// branch — corrected by the search's MEASURED width change in the
+    /// same trace window, with an honest fallback note (never a silent
+    /// pass) when the search's frame events are unreadable.
     private func assertToolbarSlide(
         since sequence: Int,
         direction: ToolbarSlideDirection,
@@ -1201,6 +1218,49 @@ final class AglogUITests: XCTestCase {
             "the inspector_toggle event for this phase must land in the trace"
         )
 
+        // The search's width change over THIS trace window — the same
+        // parsing `assertSearchSlidesOrDegrades` uses (frameRect on the
+        // first and last `toolbar.search` frame events). Δw =
+        // firstWidth − lastWidth: POSITIVE when the presentation
+        // collapsed (field → magnifier, the inspector-open narrowing),
+        // NEGATIVE when it re-expanded (magnifier → field, the close),
+        // ≈ 0 when the presentation held.
+        let searchEvents = lines.filter { $0.contains("ev=frame") && $0.contains("id=toolbar.search ") }
+        var searchWidthChange: CGFloat?
+        if searchEvents.count >= 2,
+           let firstRect = frameRect(in: searchEvents[0]),
+           let lastRect = frameRect(in: searchEvents[searchEvents.count - 1]) {
+            searchWidthChange = firstRect.width - lastRect.width
+        }
+        let searchWidthText: String
+        if let searchWidthChange {
+            searchWidthText = "\(searchWidthChange)"
+        } else {
+            searchWidthText = "unreadable (\(searchEvents.count) events) — fell back to the uncorrected ±panel expectation"
+        }
+
+        // SIGN DERIVATION (explicit, because an off-by-sign here makes
+        // the gate pass on the wrong geometry). The fixed items sit LEFT
+        // of the trailing-most search, so their net slide over the one
+        // toggle transaction has TWO components:
+        //   1. The section claim: the toolbar section over the detail
+        //      content shrinks by panelWidth when the inspector opens
+        //      (grows by it on close), and its content slides with it —
+        //      base slide −panelWidth on open, +panelWidth on close.
+        //   2. The search's own width change: the fixed items' x tracks
+        //      (section trailing edge − search width), and the search's
+        //      raw width change is lastWidth − firstWidth = −Δw, so the
+        //      items shift +Δw relative to the pure slide. On open the
+        //      collapse (Δw > 0) frees Δw of width and the items sit
+        //      RIGHT of the pure-slide position by that freed width; on
+        //      close the re-expand (Δw < 0) reclaims |Δw| and pushes
+        //      them back LEFT by it.
+        // Net expected = (direction-signed panel) + Δw:
+        //   open:  −270 + 181 = −89 → slides LEFT by panelWidth − Δw
+        //   close: +270 − 181 = +89 → slides RIGHT by panelWidth + Δw
+        // (the VM's exact numbers: 270 − 181 = 89). With the
+        // presentation HELD (Δw ≈ 0) this degenerates to the original
+        // pure ±panelWidth slide, so the correction adds no slack.
         for id in ["toolbar.recenter", "toolbar.toggleInspector"] {
             let frameEvents = lines.filter { $0.contains("ev=frame") && $0.contains("id=\(id) ") }
             guard frameEvents.count >= 2,
@@ -1213,11 +1273,13 @@ final class AglogUITests: XCTestCase {
                 continue
             }
             let delta = lastX - firstX
-            let expected: CGFloat = direction == .left ? -panelWidth : panelWidth
+            let panelSlide: CGFloat = direction == .left ? -panelWidth : panelWidth
+            let expected = panelSlide + (searchWidthChange ?? 0)
             XCTAssertLessThanOrEqual(
                 abs(delta - expected), 20,
-                "\(id) must slide \(direction == .left ? "left" : "right") by the measured panel width on toggle "
-                    + "(Δx=\(delta), expected ≈\(expected), panel=\(panelWidth))"
+                "\(id) must slide \(direction == .left ? "left" : "right") with the panel on toggle, "
+                    + "net of the search's presentation width change "
+                    + "(Δx=\(delta), expected ≈\(expected), panel=\(panelWidth), searchΔw=\(searchWidthText))"
             )
         }
         try assertSearchSlidesOrDegrades(since: sequence, direction: direction, panelWidth: panelWidth)
