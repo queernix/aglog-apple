@@ -440,19 +440,22 @@ struct ContentView: View {
             // M2.8 evidence: the inspector panel's global frame (the
             // geometry the toolbar no-overlap gates and the trace
             // compare the toolbar items against), + the XCUI identifier
-            // the UI tests query. children: .contain is LOAD-BEARING:
-            // without it macOS 26 hoists this container identifier over
-            // every descendant's own identifier in the AX tree (the
-            // panel-header popout surfaced as identifier
-            // 'inspector.panel' instead of 'inspector.toolbar.popout',
-            // so the popout gates found nothing — VM-suite evidence,
-            // two runs). .contain keeps the children as distinct AX
-            // elements with their own identifiers.
-            .accessibilityIdentifier("inspector.panel")
-            .accessibilityElement(children: .contain)
+            // the UI tests query. The identifier rides the BACKGROUND
+            // frame probe, NOT the content VStack: macOS 26 HOISTS a
+            // container's accessibilityIdentifier over every
+            // descendant's own identifier in the AX tree (VM-suite
+            // evidence, three runs: the panel-header popout surfaced
+            // as identifier 'inspector.panel' instead of its own
+            // 'inspector.toolbar.popout'; .accessibilityElement
+            // (children: .contain) did NOT stop the hoist). On the
+            // background layer the identifier still maps the panel's
+            // full frame for the geometry gates while the content
+            // subtree — including the popout button — keeps its own
+            // identifiers.
             .background(
                 GeometryReader { geo in
                     Color.clear
+                        .accessibilityIdentifier("inspector.panel")
                         .onAppear { AglogTrace.frame("inspector.panel", geo.frame(in: .global)) }
                         .onChange(of: geo.frame(in: .global)) { _, rect in
                             AglogTrace.frame("inspector.panel", rect)
