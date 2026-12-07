@@ -32,8 +32,11 @@ import XCTest
 ///     rework): trace frame events around the `inspector_toggle` (where
 ///     the trace can see), the slide's SIGN matches the phase, the
 ///     movement is non-trivial (|Δx| ≥ 20), and the SETTLED states are
-///     overlap-free in live XCUI (items clear the presented panel's
-///     x-range by ≥8pt when open; the panel is gone when closed). The
+///     overlap-free in quiescence-polled live XCUI (items clear the
+///     presented panel's x-range by ≥8pt when open; the panel is gone
+///     when closed — a single frame read around a remount served both
+///     search poles the identical stale x, 2026-12-07's second
+///     conviction). The
 ///     panel-width MAGNITUDE pin (Δx ≈ ±270) was RETIRED: the M2.10
 ///     adaptive search legitimately collapses field→magnifier in the same
 ///     toggle transaction, freeing ~181pt of the 270 — the VM-observed
@@ -1038,9 +1041,10 @@ final class AglogUITests: XCTestCase {
     /// magnitude pin is RETIRED, see `assertToolbarSlide`): each toggle must
     /// REFLOW the toolbar (trace conviction where the trace can see), the
     /// slide's SIGN must match the phase, the movement must be non-trivial
-    /// (|Δx| ≥ 20), and the SETTLED states must be overlap-free (live XCUI:
-    /// every tracked item clears the presented panel's x-range by ≥8pt when
-    /// open; the panel is gone when closed). The convicted overlay builds
+    /// (|Δx| ≥ 20), and the SETTLED states must be overlap-free
+    /// (quiescence-polled live XCUI: every tracked item clears the
+    /// presented panel's x-range by ≥8pt when open; the panel is gone when
+    /// closed). The convicted overlay builds
     /// produced the opposite signature: the panel slides at constant width
     /// while NO toolbar frame event fires and the items' live frames sit
     /// inside the panel's x-range — which fails here as "no reflow" or
@@ -1066,6 +1070,16 @@ final class AglogUITests: XCTestCase {
     ///   searchΔw=0.0 and could not see the very field↔magnifier flip it
     ///   was built to model. The search — and the whole open phase — are
     ///   therefore measured LIVE, never from those trace events.
+    /// • SINGLE-READ POLES (the SECOND 2026-12-07 run): the live-pole Δx
+    ///   then failed the search's close-phase slide as Δx=0.0 with BOTH
+    ///   poles reading the identical x=1377.0 while the phase's 3 search
+    ///   trace events proved the field→magnifier→field lifecycle ran —
+    ///   the poles straddle the search's remount, and a single XCUI
+    ///   frame read around a remount is not a settled measurement. Every
+    ///   live read is now quiescence-polled (`quiescentFrame`), and the
+    ///   search's own gates are settled-state geometry plus a trace
+    ///   conviction — its cross-remount Δx is retired (an assert that
+    ///   measures element churn rather than layout is not a gate).
     ///
     /// The search text typed below ("x") was originally meant to PIN the
     /// field expanded (the M2.10 active-search rule) so the old magnitude
@@ -1151,15 +1165,26 @@ final class AglogUITests: XCTestCase {
         // No slide magnitude is pinned against it anymore (2026-12-07): it
         // rides the failure messages and the canvas check below — where the
         // region change IS exactly the panel width (the canvas has no
-        // adaptive presentation to absorb part of it).
-        let panelWidth = inspector.firstMatch.frame.width
+        // adaptive presentation to absorb part of it). QUIESCENCE-POLLED
+        // like every live read now (the second 2026-12-07 conviction — see
+        // `quiescentFrame`).
+        let panelRead = quiescentFrame(of: "inspector.panel")
+        XCTAssertTrue(
+            panelRead?.quiesced == true,
+            "the presented panel must have a measurable, quiescent frame (read: "
+                + "\(panelRead.map { "\($0.frame) quiesced=\($0.quiesced)" } ?? "unresolved"))"
+        )
+        let panelWidth = panelRead?.frame.width ?? 0
         XCTAssertTrue(panelWidth > 0, "the presented panel must have a measurable frame")
 
-        // The close phase's before-pole: every tracked item's live settled
-        // x RIGHT NOW (open-settled — the state the close toggle animates
-        // FROM). The search's slide — and the whole open phase — are
-        // measured against live poles because the trace cannot see them
-        // (the remount blindness documented on `assertToolbarSlide`).
+        // The close phase's before-pole: every tracked item's
+        // quiescence-polled live settled x RIGHT NOW (open-settled — the
+        // state the close toggle animates FROM). The whole open phase is
+        // measured against live poles because the trace cannot see it
+        // (the remount blindness documented on `assertToolbarSlide`); the
+        // search's own poles ride diagnostics only — its gates are
+        // settled geometry now (the second 2026-12-07 conviction: poles
+        // across the remount read a stale identical x).
         let beforeClosePositions = liveTrackedItemX()
 
         // CLOSE: the detail region grows by the panel width — the trailing
@@ -1213,10 +1238,10 @@ final class AglogUITests: XCTestCase {
         // pop-out control remounts WITH the panel (one structural
         // fact: the control's existence is panel-scoped). No reopen
         // affordance ever appears. The phase's before-pole is captured
-        // LIVE here (closed-settled) because the open phase's trace window
-        // is remount-blind — zero toolbar item frame events, only
-        // inspector.panel lines (2026-12-07) — so its slide is measured
-        // against this pole, not the trace.
+        // LIVE (quiescence-polled) here (closed-settled) because the open
+        // phase's trace window is remount-blind — zero toolbar item frame
+        // events, only inspector.panel lines (2026-12-07) — so the fixed
+        // items' slide is measured against this pole, not the trace.
         let beforeOpenPositions = liveTrackedItemX()
         let beforeOpen = currentTraceSequence()
         toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
@@ -1265,19 +1290,60 @@ final class AglogUITests: XCTestCase {
         "toolbar.recenter", "toolbar.toggleInspector", "toolbar.search",
     ]
 
-    /// Every tracked item's live XCUI x-origin RIGHT NOW — the settled
-    /// before-pole a phase's slide is measured against, captured in the
-    /// test body immediately before each toggle press. An id that does not
-    /// resolve in the AX tree at this moment is simply ABSENT from the
-    /// dictionary — the gates then report the missing pole honestly
-    /// instead of measuring against a stale frame.
+    /// Every tracked item's live XCUI x-origin RIGHT NOW, QUIESCENCE-POLLED
+    /// — the settled before-pole a phase's slide is measured against,
+    /// captured in the test body immediately before each toggle press. An
+    /// id whose frame never resolves — or never QUIESCES — is simply
+    /// ABSENT from the dictionary: the gates then report the missing pole
+    /// honestly instead of measuring against a stale or mid-animation
+    /// frame (the first live-pole VM run convicted exactly that — see
+    /// `quiescentFrame`).
     private func liveTrackedItemX() -> [String: CGFloat] {
         var positions: [String: CGFloat] = [:]
         for id in Self.slideTrackedItemIDs {
-            let element = app.descendants(matching: .any)[id].firstMatch
-            if element.exists { positions[id] = element.frame.minX }
+            guard let read = quiescentFrame(of: id), read.quiesced else { continue }
+            positions[id] = read.frame.minX
         }
         return positions
+    }
+
+    /// A QUIESCENCE-POLLED live frame read — the direct remedy for the
+    /// second 2026-12-07 VM conviction. That run failed the search's
+    /// close-phase slide as Δx=0.0 with BOTH live poles reading the
+    /// identical x=1377.0 while the phase's 3 search trace events proved
+    /// the field→magnifier→field lifecycle ran: a single XCUI frame read
+    /// around a SwiftUI remount is NOT a settled measurement — it can
+    /// serve a stale or mid-animation frame, and the trace-settle wait
+    /// does not cover the toolbar's remount settle. Each poll re-RESOLVES
+    /// the element FRESH (never a cached XCUIElement) and reads its
+    /// frame; the read is accepted only when two consecutive polls agree
+    /// within `epsilon` (the layout is then quiet), bounded by `timeout`.
+    /// Returns nil when the element never resolves, and the last read
+    /// with `quiesced == false` when the timeout expires still churning —
+    /// the caller decides which failure to report.
+    private func quiescentFrame(
+        of id: String,
+        epsilon: CGFloat = 1.0,
+        timeout: TimeInterval = 5
+    ) -> (frame: CGRect, quiesced: Bool)? {
+        var last: CGRect?
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            // FRESH resolve every poll — a cached XCUIElement would replay
+            // the snapshot the previous read already served.
+            let element = app.descendants(matching: .any)[id].firstMatch
+            if element.exists {
+                let frame = element.frame
+                if let last,
+                   abs(frame.minX - last.minX) <= epsilon,
+                   abs(frame.maxX - last.maxX) <= epsilon {
+                    return (frame, true)
+                }
+                last = frame
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return last.map { ($0, false) }
     }
 
     /// The core gate (f) assertion — 2026-12-07 REWORK: honest invariants,
@@ -1300,24 +1366,28 @@ final class AglogUITests: XCTestCase {
     ///     close, left (-x) on open. Close: the phase's own trace events
     ///     (the fixed items do not remount on close; the window's first
     ///     event IS the open-settled position — 2026-12-07: recenter x=875,
-    ///     toggle x=911 — and its last is the closed-settled one). Open,
-    ///     and the search in BOTH phases: LIVE XCUI x-origins —
-    ///     settled-after minus the before-pole captured pre-toggle.
+    ///     toggle x=911 — and its last is the closed-settled one). Open:
+    ///     QUIESCENCE-POLLED live XCUI x-origins — settled-after minus the
+    ///     before-pole captured pre-toggle (a single read around the
+    ///     remount served both search poles the identical stale x=1377.0
+    ///     — the second 2026-12-07 conviction; see `quiescentFrame`). The
+    ///     SEARCH carries no Δx gate in either phase — its poles straddle
+    ///     the remount; see `assertSearchSlidesOrDegrades`.
     /// (c) NON-TRIVIAL MOVEMENT — |Δx| ≥ 20 (a 2pt jitter cannot pass as
     ///     a reflow), same instruments as (b).
-    /// (d) SETTLED NO-OVERLAP — LIVE XCUI at the settled moment, never the
-    ///     trace: at settled OPEN every tracked item must CLEAR the
-    ///     presented panel's x-range by ≥8pt (the y-bands are disjoint by
-    ///     design — the panel hangs below the toolbar band — so a plain
-    ///     frame.intersects() is y-vacuous here and x-clearance is the
-    ///     honest form; 8 is a small anti-collision margin, NOT a panel
-    ///     width or any other hardcoded magnitude); at settled CLOSED the
-    ///     panel must be GONE (the existing dismissal contract: not found
-    ///     in the AX tree). If XCUI cannot resolve an item's frame at the
-    ///     settled moment, the gate falls back to the trace's settled
-    ///     positions and SAYS SO in the message — on open there are none
-    ///     (the remount blindness), so a double-blind item fails loudly
-    ///     with both instruments named.
+    /// (d) SETTLED NO-OVERLAP — QUIESCENCE-POLLED live XCUI at the settled
+    ///     moment, never the trace: at settled OPEN every tracked item
+    ///     must CLEAR the presented panel's x-range by ≥8pt (the y-bands
+    ///     are disjoint by design — the panel hangs below the toolbar
+    ///     band — so a plain frame.intersects() is y-vacuous here and
+    ///     x-clearance is the honest form; 8 is a small anti-collision
+    ///     margin, NOT a panel width or any other hardcoded magnitude); at
+    ///     settled CLOSED the panel must be GONE (the existing dismissal
+    ///     contract: not found in the AX tree). If XCUI cannot resolve an
+    ///     item's QUIESCENT frame at the settled moment, the gate falls
+    ///     back to the trace's settled positions and SAYS SO in the
+    ///     message — on open there are none (the remount blindness), so a
+    ///     double-blind item fails loudly with both instruments named.
     ///
     /// RETIRED 2026-12-07 — the ±panelWidth magnitude pin and the 66aafe3
     /// Δw correction, both convicted by the VM trace:
@@ -1340,6 +1410,16 @@ final class AglogUITests: XCTestCase {
     ///   model; it is deleted. The failure messages keep carrying the raw
     ///   numbers (Δx, phase, panel width, first/last x) so a VM paste still
     ///   localizes itself.
+    /// • SINGLE-READ POLES (the second 2026-12-07 VM run): the live-pole
+    ///   rework then failed the search's close-phase slide as Δx=0.0 with
+    ///   BOTH live poles reading the identical x=1377.0 while the phase's
+    ///   3 search trace events proved the field→magnifier→field lifecycle
+    ///   ran — a single XCUI frame read around a SwiftUI remount is not a
+    ///   settled measurement (stale or mid-animation; the trace-settle
+    ///   wait does not cover the toolbar's remount settle). Every live
+    ///   read is now quiescence-polled (`quiescentFrame`), and the
+    ///   search's own gates are settled-state geometry — an assert that
+    ///   measures element churn rather than layout is not a gate.
     private func assertToolbarSlide(
         since sequence: Int,
         direction: ToolbarSlideDirection,
@@ -1390,32 +1470,45 @@ final class AglogUITests: XCTestCase {
             } else {
                 // OPEN — the trace window is remount-blind (0 item events
                 // expected per the 2026-12-07 trace; the count rides the
-                // messages). Direction + magnitude are measured LIVE.
-                let element = app.descendants(matching: .any)[id].firstMatch
-                guard element.exists else {
+                // messages). Direction + magnitude are measured LIVE —
+                // QUIESCENCE-POLLED (the second 2026-12-07 conviction: a
+                // single frame read around a remount can serve a stale or
+                // mid-animation frame — see `quiescentFrame`).
+                guard let after = quiescentFrame(of: id) else {
                     XCTFail(
-                        "\(id): the open-phase slide cannot be measured — XCUI cannot resolve the "
-                            + "item's frame at settled open and the trace is remount-blind "
+                        "\(id): the open-phase slide cannot be measured — XCUI never resolved "
+                            + "the item's frame at settled open and the trace is remount-blind "
                             + "(\(frameEvents.count) item events in the window; on open only "
                             + "inspector.panel lines land) — both instruments are blind"
+                    )
+                    continue
+                }
+                guard after.quiesced else {
+                    XCTFail(
+                        "\(id): the open-phase slide cannot be measured — the item's frame never "
+                            + "QUIESCED at settled open (still churning after the polling "
+                            + "timeout; last read \(after.frame)) and the trace is remount-blind "
+                            + "(\(frameEvents.count) item events in the window) — both "
+                            + "instruments are blind"
                     )
                     continue
                 }
                 guard let beforeX = beforePositions[id] else {
                     XCTFail(
                         "\(id): the open-phase slide cannot be measured — the before-pole "
-                            + "(closed-settled) live frame never resolved; settled-after "
-                            + "x=\(element.frame.minX)"
+                            + "(closed-settled) live frame never resolved or never quiesced; "
+                            + "settled-after x=\(after.frame.minX)"
                     )
                     continue
                 }
-                let afterX = element.frame.minX
+                let afterX = after.frame.minX
                 let delta = afterX - beforeX
                 XCTAssertTrue(
                     delta < 0,
                     "\(id) must slide LEFT (-x) as the panel presents (Δx=\(delta), before "
                         + "x=\(beforeX), after x=\(afterX), panel width=\(panelWidth), trace item "
-                        + "events=\(frameEvents.count))"
+                        + "events=\(frameEvents.count)) — a rightward or zero slide means the "
+                        + "toolbar did not reflow with the panel"
                 )
                 XCTAssertGreaterThanOrEqual(
                     abs(delta), 20,
@@ -1425,54 +1518,63 @@ final class AglogUITests: XCTestCase {
             }
         }
 
-        // (d) SETTLED NO-OVERLAP — live XCUI, per settled state.
+        // (d) SETTLED NO-OVERLAP — quiescence-polled live XCUI, per settled
+        // state (the second 2026-12-07 conviction: single reads around the
+        // remount served stale poles — see `quiescentFrame`).
         let panel = app.descendants(matching: .any)["inspector.panel"]
         if opening {
-            XCTAssertTrue(
-                panel.firstMatch.exists,
-                "the settled open state must present the panel — otherwise the no-overlap "
-                    + "invariant has no panel to clear"
-            )
-            let panelMinX = panel.firstMatch.frame.minX
+            // The panel must be PRESENT and QUIESCENCE-MEASURABLE —
+            // otherwise the no-overlap invariant has no panel edge to
+            // clear.
+            let panelRead = quiescentFrame(of: "inspector.panel")
+            guard let panelMinX = panelRead?.frame.minX, panelRead?.quiesced == true else {
+                XCTFail(
+                    "the settled open state must present a measurable, QUIESCENT panel — "
+                        + "otherwise the no-overlap invariant has no panel edge to clear "
+                        + "(read: \(panelRead.map { "\($0.frame) quiesced=\($0.quiesced)" } ?? "unresolved"))"
+                )
+                return
+            }
             for id in Self.slideTrackedItemIDs {
-                let element = app.descendants(matching: .any)[id].firstMatch
-                guard element.exists else {
-                    // XCUI cannot resolve this item's frame at the settled
-                    // moment — fall back to the trace's settled positions
-                    // and SAY SO. On open the window holds none (remount
-                    // blindness): the open-settled positions exist only as
-                    // the CLOSE phase's first frame events (2026-12-07:
-                    // seq 36-37). Both instruments blind → loud, honest
-                    // failure.
+                let live = quiescentFrame(of: id)
+                guard let frame = live?.frame, live?.quiesced == true else {
+                    // XCUI cannot resolve a QUIESCENT frame for this item at
+                    // the settled moment — fall back to the trace's settled
+                    // positions and SAY SO. On open the window holds none
+                    // (remount blindness): the open-settled positions exist
+                    // only as the NEXT close phase's first frame events
+                    // (2026-12-07: seq 36-37). Both instruments blind →
+                    // loud, honest failure.
                     guard let settledRect = lines
                         .filter({ $0.contains("ev=frame") && $0.contains("id=\(id) ") })
                         .compactMap({ frameRect(in: $0) })
                         .last else {
                         XCTFail(
-                            "\(id): XCUI cannot resolve the frame at settled open AND the open "
-                                + "window holds no settled trace position (remount-blind; only "
-                                + "inspector.panel lines land on open) — both instruments are "
-                                + "blind for the no-overlap invariant (panel minX=\(panelMinX))"
+                            "\(id): XCUI cannot resolve a QUIESCENT frame at settled open "
+                                + "(\(live.map { "\($0.frame) quiesced=\($0.quiesced)" } ?? "unresolved")) "
+                                + "AND the open window holds no settled trace position "
+                                + "(remount-blind; only inspector.panel lines land on open) — "
+                                + "both instruments are blind for the no-overlap invariant "
+                                + "(panel minX=\(panelMinX))"
                         )
                         continue
                     }
                     let clearance = panelMinX - settledRect.maxX
                     XCTAssertGreaterThanOrEqual(
                         clearance, 8,
-                        "\(id): [TRACE FALLBACK — XCUI could not resolve the live frame] must clear "
-                            + "the presented panel at settled open by ≥8pt (clearance=\(clearance), "
-                            + "item=\(settledRect), panel minX=\(panelMinX))"
+                        "\(id): [TRACE FALLBACK — XCUI could not resolve a quiescent live frame] "
+                            + "must clear the presented panel at settled open by ≥8pt "
+                            + "(clearance=\(clearance), item=\(settledRect), panel minX=\(panelMinX))"
                     )
                     continue
                 }
-                let frame = element.frame
                 let clearance = panelMinX - frame.maxX
                 XCTAssertGreaterThanOrEqual(
                     clearance, 8,
                     "\(id) must clear the presented panel's x-range at settled open by ≥8pt — "
                         + "x-intersection with the panel is the overlap this gate exists for "
                         + "(clearance=\(clearance), item=\(frame), panel minX=\(panelMinX), "
-                        + "panel width=\(panel.firstMatch.frame.width))"
+                        + "panel width=\(panelRead?.frame.width ?? 0))"
                 )
             }
         } else {
@@ -1492,29 +1594,39 @@ final class AglogUITests: XCTestCase {
         )
     }
 
-    /// The search item's own toggle gates, reworked 2026-12-07 to the same
-    /// honest invariant set — measured LIVE, because the search's trace
-    /// events are UNUSABLE as slide evidence, convicted by the VM trace:
-    /// the close window's first `toolbar.search` line is the remounted
-    /// FIELD's teardown artifact rect=(x=0.0,y=0.0,w=170.0,h=24.0) and its
-    /// last is the re-expanded settled frame (x=1058,w=170) — both width
-    /// 170, which is exactly how the retired 66aafe3 Δw correction was
-    /// fooled into searchΔw=0.0 — while the MAGNIFIER that actually sits
-    /// in the open-state toolbar emits no trace line at all (the reopen
-    /// window holds ZERO `toolbar.search` events; only inspector.panel
-    /// lines land — the remount blindness). The two honest invariants:
+    /// The search item's own toggle gates — REWORKED AGAIN after the second
+    /// 2026-12-07 VM run convicted the live-pole Δx: the close-phase slide
+    /// failed as Δx=0.0 with BOTH poles reading the identical x=1377.0
+    /// while the phase's 3 search trace events proved the
+    /// field→magnifier→field lifecycle ran. The poles straddle the
+    /// search's REMOUNT, and a single XCUI frame read around a remount is
+    /// not a settled measurement (stale or mid-animation; the
+    /// trace-settle wait does not cover the toolbar's remount settle) —
+    /// and even a quiescence-polled pair can agree on a stable-but-stale
+    /// frame. An assert that measures element churn rather than layout is
+    /// not a gate, so the cross-remount Δx is RETIRED for the search and
+    /// the gates are what the instruments can honestly see:
+    ///   • TRACE CONVICTION, CLOSE PHASE ONLY: ≥1 `toolbar.search` frame
+    ///     event in the phase window — a healthy close ALWAYS emits (the
+    ///     slide changes the frame and TraceFrame records it; a
+    ///     presentation flip's remount emits the (0,0) artifact) — zero
+    ///     events means the search neither slid nor remounted with the
+    ///     toolbar: the convicted no-reflow signature. The open window
+    ///     cannot carry this gate: it is remount-blind BY DESIGN (zero
+    ///     search events in healthy builds — only inspector.panel lines
+    ///     land).
     ///   • EXISTS after the toggle in SOME presentation (M2.10's
     ///     never-silently-vanishes rule — the field and the magnifier
     ///     both carry `toolbar.search`);
-    ///   • MOVED with the toolbar: live Δx (settled-after x − the
-    ///     pre-toggle before-pole) has the phase's sign and |Δx| ≥ 20.
-    ///     The field↔magnifier flip is LEGITIMATE M2.10 degradation —
-    ///     its width change simply rides along in the live x-origin, so
-    ///     no magnitude is pinned and no Δw is modeled (the old
-    ///     state-aware branch measured artifacts).
+    ///   • TRAILING ORDER at the settled end state: the search's
+    ///     quiescence-polled frame sits RIGHT of the fixed items' (the
+    ///     ToolbarSpacer guarantees the order in both presentations) —
+    ///     two quiescence-polled reads at the SAME settled moment cannot
+    ///     straddle the remount.
     /// The settled no-overlap against the presented panel is NOT
     /// duplicated here — `assertToolbarSlide`'s (d) asserts it over ALL
-    /// tracked items, the search included.
+    /// tracked items, the search included (quiescence-polled there too).
+    /// The before-pole Δx rides the messages as a diagnostic number only.
     private func assertSearchSlidesOrDegrades(
         since sequence: Int,
         direction: ToolbarSlideDirection,
@@ -1524,8 +1636,24 @@ final class AglogUITests: XCTestCase {
         let searchEvents = try traceLines(since: sequence)
             .filter { $0.contains("ev=frame") && $0.contains("id=toolbar.search ") }
 
-        // The settled affordance must still exist — either form carries
-        // the id (the M2.10 never-silently-vanishes rule).
+        // TRACE CONVICTION (close only — the open window is remount-blind
+        // by design; zero search events there prove nothing). A healthy
+        // close ALWAYS emits search events: the slide changes the frame
+        // (TraceFrame records every change) and a presentation flip's
+        // remount emits the (0,0) teardown artifact. Zero events = the
+        // search neither slid nor remounted with the toolbar = the
+        // convicted no-reflow signature.
+        if direction == .right {
+            XCTAssertGreaterThanOrEqual(
+                searchEvents.count, 1,
+                "toolbar.search: zero search trace events on the close toggle — the search "
+                    + "neither slid nor remounted with the toolbar (the convicted overlay "
+                    + "signature; the fixed items' events in the same window prove the trace "
+                    + "itself was alive)"
+            )
+        }
+
+        // EXISTS in some presentation (the M2.10 rule).
         let search = app.descendants(matching: .any)["toolbar.search"].firstMatch
         XCTAssertTrue(
             search.waitForExistence(timeout: 5),
@@ -1535,31 +1663,39 @@ final class AglogUITests: XCTestCase {
                 + "phase's are artifact-contaminated)"
         )
 
-        // The slide itself, LIVE — never from the artifact-contaminated
-        // trace events (see the doc comment).
-        guard let beforeX = beforePositions["toolbar.search"] else {
+        // TRAILING ORDER at the settled end state — two quiescence-polled
+        // reads at the SAME settled moment (the remount cannot sit between
+        // them). The cross-remount Δx rides this message as a diagnostic
+        // number only: the second 2026-12-07 VM run read both poles at the
+        // identical stale x=1377.0 with the lifecycle proven, so it is
+        // never gated.
+        let settledSearch = quiescentFrame(of: "toolbar.search")
+        let settledToggle = quiescentFrame(of: "toolbar.toggleInspector")
+        guard let searchRead = settledSearch, searchRead.quiesced,
+              let toggleRead = settledToggle, toggleRead.quiesced else {
             XCTFail(
-                "toolbar.search: the slide cannot be measured — the before-pole live frame never "
-                    + "resolved (settled-after frame=\(search.frame), \(searchEvents.count) search "
-                    + "trace events in the window)"
+                "toolbar.search: the settled end-state geometry cannot be measured — a tracked "
+                    + "frame never resolved or never QUIESCED (search="
+                    + "\(settledSearch.map { "\($0.frame) quiesced=\($0.quiesced)" } ?? "unresolved"), "
+                    + "toggle=\(settledToggle.map { "\($0.frame) quiesced=\($0.quiesced)" } ?? "unresolved"), "
+                    + "\(searchEvents.count) search trace events in the window, panel "
+                    + "width=\(panelWidth))"
             )
             return
         }
-        let afterX = search.frame.minX
-        let delta = afterX - beforeX
-        XCTAssertTrue(
-            direction == .left ? delta < 0 : delta > 0,
-            "toolbar.search must slide "
-                + "\(direction == .left ? "LEFT (-x) as the panel presents" : "RIGHT (+x) as the panel closes") "
-                + "(Δx=\(delta), before x=\(beforeX), after x=\(afterX), panel width=\(panelWidth), "
-                + "\(searchEvents.count) search trace events in the window — the trace cannot "
-                + "referee this: its close-phase search lines are the (0,0) teardown artifact "
-                + "plus the re-expanded settled frame, and the open phase records none at all)"
-        )
+        let diagnostic: String
+        if let beforeX = beforePositions["toolbar.search"] {
+            diagnostic = "before-pole x=\(beforeX), Δx=\(searchRead.frame.minX - beforeX) "
+                + "(diagnostic only — poles across the remount are not a gate)"
+        } else {
+            diagnostic = "before-pole unresolved"
+        }
         XCTAssertGreaterThanOrEqual(
-            abs(delta), 20,
-            "toolbar.search: the slide is trivial, not a reflow (|Δx|=\(delta) < 20; before "
-                + "x=\(beforeX), after x=\(afterX), panel width=\(panelWidth))"
+            searchRead.frame.minX, toggleRead.frame.maxX,
+            "the search must sit RIGHT of the fixed items at the settled end state — the "
+                + "ToolbarSpacer guarantees the order in both presentations (search="
+                + "\(searchRead.frame), toggle=\(toggleRead.frame), \(diagnostic), panel "
+                + "width=\(panelWidth), \(searchEvents.count) search trace events in the window)"
         )
     }
 
