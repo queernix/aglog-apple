@@ -11,7 +11,9 @@ import XCTest
 /// (a) LAUNCH + CONNECT — launch, type URL + bearer token into Settings
 ///     (headless Keychain save may surface `tokenStoreError` OSStatus
 ///     -60008 BY DESIGN — the client still configures from the in-memory
-///     token), and assert the graph becomes populated.
+///     token), press the discrete Connect button (`settings.connect`,
+///     2026-12-07: typing no longer populates per keystroke), and assert
+///     the graph becomes populated.
 /// (b) TOOLBAR/INSPECTOR OVERLAP — with the inspector presented, NO toolbar
 ///     item's frame intersects the inspector panel's frame.
 /// (c) SEARCH SWALLOWING — the search field's frame neither contains nor
@@ -166,9 +168,20 @@ final class AglogUITests: XCTestCase {
         )
     }
 
-    /// Settings → base URL + token → back to the graph. The Keychain write
-    /// may fail headless (-60008) by design; the in-memory token still
-    /// reconfigures the client.
+    /// Settings → base URL + token → CONNECT → back to the graph. The
+    /// Keychain write may fail headless (-60008) by design; the in-memory
+    /// token still reconfigures the client.
+    ///
+    /// 2026-12-07 (the discrete-Connect redesign, 7bfa178): typing NO
+    /// LONGER populates the graph — the per-keystroke refetch was the user
+    /// report's "excessive and visually jarring" behavior and is retired
+    /// (keystrokes persist + rebuild the client only). The graph
+    /// populates through the ONE deliberate event: the Connect button
+    /// (`settings.connect`), pressed with the suite's held-press
+    /// discipline (75f1a45). The app writes `ev=connect_pressed
+    /// token=set` as AppModel.connect()'s first statement — asserted below
+    /// with a seq marker captured BEFORE the press, so the gate proves
+    /// the BUTTON fired the populate, never a keystroke side effect.
     ///
     /// 2026-12-03 (the 9/9 harness fix): the old path clicked the App menu
     /// and looked the Settings item up UNDER it — and that killed every
@@ -215,19 +228,46 @@ final class AglogUITests: XCTestCase {
         tokenField.typeText(token)
         // (A surfaced tokenStoreError here is EXPECTED headless.)
 
+        // THE DISCRETE CONNECT ACTION (2026-12-07): the keystrokes above
+        // persisted + rebuilt the client ONLY — no refetch rides a
+        // keystroke anymore. Connect (AppModel.connect()) is the one
+        // deliberate network event: one /meta probe, then the
+        // refetchGraph populate. HELD PRESS per the suite's SwiftUI-button
+        // discipline (75f1a45: synthesized instant clicks do not fire
+        // SwiftUI buttons on macOS 26 — the Retry fallback below learned
+        // exactly this the hard way).
+        let connectButton = app.buttons["settings.connect"]
+        XCTAssertTrue(
+            connectButton.waitForExistence(timeout: 5),
+            "Settings Connect button (settings.connect) must exist — windows: \(windowTitles())"
+        )
+        // Seq marker BEFORE the press: the trace assert below must
+        // convict/acquit THIS press, not anything the typing phase wrote.
+        let beforeConnect = currentTraceSequence()
+        connectButton.press(forDuration: 0.3)
+
+        // Conviction (cheap — the plumbing was already here): the app's
+        // own trace must carry `ev=connect_pressed` AFTER the press —
+        // proof the BUTTON drove the populate. In the redesigned flow a
+        // keystroke fires NO connect event at all, so a line here can
+        // only be the button's action.
+        let connectLine = try waitForTraceEvent("connect_pressed", since: beforeConnect)
+        XCTAssertEqual(
+            field("token", in: connectLine),
+            "set",
+            "the connect event must report the typed (non-empty) token"
+        )
+
         app.typeKey("w", modifierFlags: [.command]) // close the Settings window
         app.activate() // focus the main window — no stray canvas click
 
-        // THE WIREFIX'S NEW CONTRACT (2026-12-04): the token save now
-        // REFETCHES the graph itself (AppModel.refetchGraph → the scene's
-        // load() wiring), so the canvas populates with NO button — the
-        // Retry below is the FALLBACK for a refetch that raced the window
-        // close or failed. When it IS needed it takes a HELD PRESS: the
-        // wire-proven dead end (the 45.7 s population failures) was exactly
-        // here — launch-401 → the full-screen error state → the Retry
-        // INSTANT click never fired on macOS 26 (75f1a45: synthesized
-        // instant clicks do not fire SwiftUI buttons; only held presses
-        // do) → no refetch → every downstream gate timed out.
+        // The Connect press above is the PRIMARY populate (AppModel.connect
+        // → refetchGraph → the scene's generation-guarded load(), the
+        // 2026-12-04 wire-proof path, now triggered deliberately). The
+        // Retry below stays the FALLBACK for a refetch that raced the
+        // window close or failed — still a HELD PRESS (the wire-proven
+        // dead end: the instant click never fired on macOS 26 and every
+        // downstream gate timed out).
         let retry = app.buttons["Retry"]
         if retry.exists {
             retry.press(forDuration: 0.3)
@@ -1725,6 +1765,29 @@ final class AglogUITests: XCTestCase {
             guard let seq = Int(digits), seq > sequence else { return nil }
             return String(line)
         }
+    }
+
+    /// Waits (bounded) for the FIRST `ev=<name>` event line after
+    /// `sequence` in this run's trace — the connect gate's conviction
+    /// assert: the `connect_pressed` line must land after the BUTTON
+    /// press (the seq marker is captured before it), proving the button —
+    /// not a keystroke — fired the populate. Same polling shape as
+    /// `pollLastTracedFrame(id:)`.
+    private func waitForTraceEvent(
+        _ name: String,
+        since sequence: Int,
+        timeout: TimeInterval = 5
+    ) throws -> String {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let line = try traceLines(since: sequence)
+                .first(where: { field("ev", in: $0) == name }) {
+                return line
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        struct MissingTraceEvent: Error { let name: String }
+        throw MissingTraceEvent(name: name)
     }
 
     /// 2026-12-02 animation-coherence fix: the inspector toggle is now ONE
