@@ -123,7 +123,8 @@ struct AppConfigTokenTests {
         #expect(wired.tokenStoreError == nil) // a successful save clears the warning
     }
 
-    // MARK: - The wire-proven first-run refetch regression (2026-12-04)
+    // MARK: - The wire-proven first-run refetch regression (2026-12-04;
+    // 2026-12-07: driven by the discrete Connect, not the keystroke save)
 
     /// The tcpdump's unit-test form: a server that 401s every read until the
     /// expected token reaches the (rebuilt) client, then answers — recording
@@ -207,10 +208,13 @@ struct AppConfigTokenTests {
     /// surface until the user noticed the Retry button). The scene's hook
     /// wiring (AglogApp's exact shape) is simulated here: AppModel exposes
     /// `refetchGraph`, the scene points it at `GraphModel.load()`, and the
-    /// token SAVE must drive the refetch through the REBUILT client — the
-    /// same generation-guarded fetch() path every Retry drives.
-    @Test("Token save after the launch-401 error state refetches the graph (wire-proven)")
-    func tokenSaveAfterFailedGraphPhaseRefetches() async throws {
+    /// DISCRETE connect action must drive the refetch through the REBUILT
+    /// client — the same generation-guarded fetch() path every Retry
+    /// drives. 2026-12-07: the trigger moved from the per-keystroke save
+    /// (the user report's jank) to `connect()` — the Settings Connect
+    /// button / Return in the token field.
+    @Test("Connect (not the keystroke save) refetches the graph after the launch-401 error state")
+    func connectAfterFailedGraphPhaseRefetches() async throws {
         let config = Self.freshConfig()
         defer { Self.cleanup() }
         let service = TokenGatedService()
@@ -222,7 +226,11 @@ struct AppConfigTokenTests {
         }
         // The scene wiring under test — AglogApp's exact shape.
         let graph = GraphModel(service: { model.service })
-        model.refetchGraph = { Task { await graph.load() } }
+        var refetches = 0
+        model.refetchGraph = {
+            refetches += 1
+            Task { await graph.load() }
+        }
 
         // Launch phase (tokenless): the graph fetch 401s into the
         // full-screen error state — payload nil + .failed (the wire-proven
@@ -237,28 +245,35 @@ struct AppConfigTokenTests {
         #expect(service.graphAttempts == 1)
 
         // The user types the token in Settings (the SecureField binding's
-        // write — the exact wire-proven event).
+        // writes, per keystroke) — silent by the 2026-12-07 contract.
         config.token = "tok2"
+        try await Task.sleep(for: .milliseconds(200)) // let any stray task land
+        #expect(service.graphAttempts == 1, "the keystroke save must NOT refetch (2026-12-07 report)")
+        #expect(refetches == 0, "the refetch hook must stay silent per keystroke")
 
-        // The save must refetch through the fresh client (bounded wait for
-        // the hook's unstructured task — the same main-actor scheduling the
-        // app runs under).
-        try await waitUntil { service.graphAttempts >= 2 }
-        #expect(
-            service.graphAttempts >= 2,
-            "the token save must refetch the graph — at HEAD zero /graph requests followed the save (the wire proof)"
-        )
+        // The DISCRETE connect action — the one deliberate network event.
+        await model.connect()
+
+        // The refetch hook's task is unstructured (AglogApp's exact shape):
+        // bounded wait for it to land on the main actor.
+        try await waitUntil { graph.phase == .populated }
+        #expect(refetches == 1, "Connect fires exactly ONE refetch")
+        #expect(service.graphAttempts == 2, "exactly ONE /graph request follows Connect")
         #expect(service.presentedToken == "tok2", "the refetch ran through the REBUILT client")
-        #expect(graph.phase == .populated, "the refetch recovers the error state WITHOUT the Retry button")
+        #expect(graph.phase == .populated, "Connect recovers the error state WITHOUT the Retry button")
+        #expect(service.metaAttempts == 1, "Connect fires exactly ONE /meta probe")
+        #expect(model.state == .connected, "the probe flips the connection state through the fresh token")
     }
 
-    /// The CLEAR counterpart: an EMPTY save (the Settings SecureField
-    /// cleared / the keychain item removed) must NOT refetch — the
-    /// tokenless client cannot authorize anything, so a fetch would be a
-    /// doomed 401 round trip. The connection surface resets honestly
-    /// instead (the poll loop's next probe re-reports the truth).
-    @Test("Token CLEAR resets the connection surface and does NOT refetch")
-    func tokenClearResetsStateWithoutRefetching() async throws {
+    /// The CLEAR counterpart: Connect with an EMPTY token (the Settings
+    /// SecureField cleared / the keychain item removed) must make ZERO
+    /// network calls — the tokenless client cannot authorize anything, so
+    /// a fetch would be a doomed 401 round trip. Connect performs the
+    /// honest reset of the connection surface instead. The CLEAR KEYSTROKE
+    /// itself stays fully silent (2026-12-07: keystrokes never touch state
+    /// — not even the reset; state settles via the poll or Connect).
+    @Test("Connect with an EMPTY token resets the connection surface and makes zero network calls")
+    func connectWithClearedTokenResetsWithoutNetworkCalls() async throws {
         let config = Self.freshConfig()
         defer { Self.cleanup() }
         let service = TokenGatedService()
@@ -267,28 +282,45 @@ struct AppConfigTokenTests {
             return service
         }
         let graph = GraphModel(service: { model.service })
-        model.refetchGraph = { Task { await graph.load() } }
+        var refetches = 0
+        model.refetchGraph = {
+            refetches += 1
+            Task { await graph.load() }
+        }
 
         await graph.load() // the launch 401 (tokenless)
         #expect(service.graphAttempts == 1)
-        config.token = "tok2" // the save → the hook's refetch → populated
-        try await waitUntil { service.graphAttempts >= 2 }
-        #expect(graph.phase == .populated)
+        config.token = "tok2" // the typing is silent
+        await model.connect() // Connect → the refetch → populated
+        try await waitUntil { graph.phase == .populated }
+        #expect(refetches == 1)
+        #expect(model.state == .connected)
 
-        // The clear: no refetch may fire, and the connection surface resets.
+        // The clear KEYSTROKE: the client rebuilds tokenless and NOTHING
+        // else may happen — no refetch, and no state reset either.
         config.token = ""
         try await Task.sleep(for: .milliseconds(200)) // let any stray task land
-        #expect(service.graphAttempts == 2, "a clear must NOT refetch — no doomed 401 round trip")
-        #expect(model.state == .idle, "the clear resets the connection surface (unknown until probed)")
+        #expect(model.state == .connected, "a keystroke — even a clear — must not touch connection state")
+        #expect(refetches == 1)
+        #expect(service.graphAttempts == 2)
+
+        // Connect with the empty token: the honest reset, zero network calls.
+        await model.connect()
+        try await Task.sleep(for: .milliseconds(200)) // let any stray task land
+        #expect(model.state == .idle, "Connect with no token resets the connection surface (unknown until probed)")
         #expect(model.meta == nil)
         #expect(model.lastError == nil)
+        #expect(service.metaAttempts == 1, "zero probes beyond the first Connect")
+        #expect(service.graphAttempts == 2, "zero fetches beyond the launch + first Connect")
+        #expect(refetches == 1, "the refetch hook must not fire for an empty token")
     }
 
-    /// The save also PROBES /meta so the connection state flips honestly
+    /// Connect also PROBES /meta so the connection state flips honestly
     /// through the fresh token: the launch-time tokenless probe reported
     /// disconnected; the fresh token's own probe result is the truth now.
-    @Test("Token save probes /meta so the connection state flips honestly")
-    func tokenSaveProbesConnectionState() async throws {
+    /// The keystroke save between the two probes proves it stays silent.
+    @Test("Connect probes /meta so the connection state flips honestly")
+    func connectProbesConnectionState() async throws {
         let config = Self.freshConfig()
         defer { Self.cleanup() }
         let service = TokenGatedService()
@@ -301,9 +333,66 @@ struct AppConfigTokenTests {
         #expect(model.state == .disconnected)
         #expect(service.metaAttempts == 1)
 
-        config.token = "tok2"
-        try await waitUntil { service.metaAttempts >= 2 }
-        #expect(service.metaAttempts >= 2, "the save must probe /meta through the rebuilt client")
+        config.token = "tok2" // the keystroke save: rebuild only, silent
+        try await Task.sleep(for: .milliseconds(200)) // let any stray task land
+        #expect(service.metaAttempts == 1, "the keystroke save must NOT probe")
+        #expect(model.state == .disconnected, "the keystroke save must NOT touch state")
+
+        await model.connect()
+        #expect(service.metaAttempts == 2, "Connect probes /meta through the rebuilt client")
         #expect(model.state == .connected, "the connection state flips to connected through the fresh token")
+    }
+
+    // MARK: - The discrete Connect action (user report 2026-12-07)
+
+    /// USER REPORT 2026-12-07, verbatim: "in watching the automated testing,
+    /// it looks like the GUI client tries to refresh the graph on every
+    /// keystroke while the password is being entered. This is excessive and
+    /// visually jarring. There should either be a discrete button or it
+    /// should wait for some other discrete event."
+    ///
+    /// The SecureField's binding writes the token PER KEYSTROKE, and the
+    /// 2026-12-04 wire-fix answered EVERY write with a `/meta` probe plus a
+    /// full graph refetch — a probe + refetch storm during password entry.
+    /// The NEW contract (the approved design): a keystroke save persists +
+    /// rebuilds the client (cheap, local — the next probe, whenever it
+    /// fires, uses the fresh secret) and NOTHING else. The one deliberate
+    /// network event is the discrete `connect()` action (the Settings
+    /// Connect button / Return in the token field); the poll loop
+    /// re-reports connection state on its own within one ≤5 s cadence.
+    @Test("Keystroke token save fires NO probe and NO refetch (2026-12-07 report)")
+    func keystrokeTokenSaveFiresNoProbeOrRefetch() async throws {
+        let config = Self.freshConfig()
+        defer { Self.cleanup() }
+        let service = TokenGatedService()
+        let model = AppModel(config: config) { config in
+            service.presentedToken = config.token.isEmpty ? nil : config.token
+            return service
+        }
+        let graph = GraphModel(service: { model.service })
+        var refetches = 0
+        model.refetchGraph = {
+            refetches += 1
+            Task { await graph.load() }
+        }
+
+        // The exact wire event under test: the SecureField binding's write,
+        // once per keystroke of "tok2" being typed.
+        config.token = "t"
+        config.token = "to"
+        config.token = "tok2"
+
+        try await Task.sleep(for: .milliseconds(300)) // let any stray task land
+
+        #expect(
+            service.presentedToken == "tok2",
+            "each keystroke still REBUILDS the client with the fresh secret (the cheap, local half stays)"
+        )
+        #expect(service.metaAttempts == 0, "a keystroke must NOT probe /meta (the 2026-12-07 jank)")
+        #expect(service.graphAttempts == 0, "a keystroke must NOT refetch the graph")
+        #expect(refetches == 0, "the refetch hook must stay silent per keystroke")
+        #expect(model.state == .idle, "a keystroke must not touch the connection state")
+        #expect(model.meta == nil)
+        #expect(model.lastError == nil)
     }
 }

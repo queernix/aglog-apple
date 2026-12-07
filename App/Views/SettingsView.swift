@@ -2,21 +2,41 @@ import SwiftUI
 
 /// FR-19 Settings scene: base URL, optional bearer token, server binary path
 /// (auto-probed per FR-18 when empty), and the default time window.
+///
+/// Credential semantics (2026-12-07 redesign — user report: the client
+/// "tries to refresh the graph on every keystroke while the password is
+/// being entered. This is excessive and visually jarring. There should
+/// either be a discrete button or it should wait for some other discrete
+/// event"): the token SecureField's binding writes PERSIST + rebuild the
+/// client per keystroke (cheap, local — the setter-level invalidation the
+/// first-user auth fix requires) and NOTHING else; the graph refresh is
+/// the DISCRETE Connect event — the Connect button (`settings.connect`) or
+/// Return in the token field (`.onSubmit`) — driving `AppModel.connect()`.
+/// The poll loop re-reports connection state within one ≤5 s cadence on
+/// its own, so a mid-session credential edit settles even without Connect.
 struct SettingsView: View {
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
-        SettingsConfigForm(config: appModel.config)
-            .formStyle(.grouped)
-            .frame(width: 480, height: 320)
+        SettingsConfigForm(config: appModel.config) {
+            Task { await appModel.connect() }
+        }
+        .formStyle(.grouped)
+        .frame(width: 480, height: 320)
     }
 }
 
 private struct SettingsConfigForm: View {
     @Bindable var config: AppConfig
+    /// The DISCRETE connect action (2026-12-07): the one deliberate network
+    /// event after a credential edit — the Connect button AND the token
+    /// field's Return drive the SAME closure (one source of truth, like
+    /// ConnectionView's Apply).
+    let connect: () -> Void
 
-    init(config: AppConfig) {
+    init(config: AppConfig, connect: @escaping () -> Void) {
         self.config = config
+        self.connect = connect
     }
 
     private let dayChoices: [(label: String, value: Int)] = [
@@ -33,6 +53,16 @@ private struct SettingsConfigForm: View {
                     .accessibilityIdentifier("settings.baseURL")
                 SecureField("Bearer token (optional)", text: $config.token)
                     .accessibilityIdentifier("settings.token")
+                    .onSubmit { connect() }
+                // 2026-12-07: Connect is the discrete event the keystroke
+                // refetch retired (the user report's "discrete button OR
+                // some other discrete event" — this is both halves: the
+                // button, and Return in the field above). Plain button per
+                // the app's existing conventions (ConnectionView's
+                // Reconnect/Apply); always available — with an empty token
+                // it performs the honest connection-surface reset.
+                Button("Connect", action: connect)
+                    .accessibilityIdentifier("settings.connect")
                 if let warning = config.tokenStoreError {
                     CopyableMessageText(text: warning)
                         .font(.footnote)

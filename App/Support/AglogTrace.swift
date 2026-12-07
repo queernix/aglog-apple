@@ -28,6 +28,11 @@ import CoreGraphics
 ///
 /// Events:
 /// - `launch`            — bundle identity proof (which binary produced the log)
+/// - `connect_pressed`   — the discrete Connect action (the settings.connect
+///                         button or Return in the token field), with
+///                         token=set|empty: the ONE deliberate network
+///                         event after a credential edit — keystroke saves
+///                         persist + rebuild only (2026-12-07 report)
 /// - `drag_classify`     — the one-per-drag pan-vs-node decision, with the
 ///                         hit-test inputs: pointer, zoom, nearest node's
 ///                         distance vs drawn radius vs hit radius, node count

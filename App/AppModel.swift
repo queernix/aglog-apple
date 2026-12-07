@@ -55,21 +55,22 @@ final class AppModel {
     /// Return to Latest refreshes at head). Connection polling CONTINUES.
     var isRevisionComparisonPaused: (() -> Bool)?
 
-    /// The content-refetch seam a credential SAVE drives — wired by the app
-    /// scene (AglogApp) to `GraphModel.load()`, the SAME generation-guarded
-    /// fetch() path every banner Retry drives: the fetch re-queries through
-    /// the REBUILT client (the token just landed), a superseded in-flight
-    /// fetch returns silently, and the newest fetch wins. Fires ONLY on a
-    /// NON-EMPTY token change; a CLEAR resets state instead (see the
-    /// `tokenDidExternallyChange` handler).
+    /// The content-refetch seam the DISCRETE connect action drives — wired
+    /// by the app scene (AglogApp) to `GraphModel.load()`, the SAME
+    /// generation-guarded fetch() path every banner Retry drives: the fetch
+    /// re-queries through the REBUILT client (the keystrokes already
+    /// rebuilt it with the fresh token), a superseded in-flight fetch
+    /// returns silently, and the newest fetch wins. Fired ONLY by
+    /// `connect()` — never per keystroke.
     ///
-    /// WIREFIX 2026-12-04 (the tcpdump of the failing VM suite): the save
-    /// rebuilt the client but NOTHING re-queried — zero /graph requests
-    /// followed the Settings save, and the launch-401 full-screen error
-    /// state ("Couldn't load the graph / unauthorized: missing or invalid
-    /// bearer token / Retry") stayed until the user noticed the Retry
-    /// button. This hook is the missing half: type credentials → close
-    /// Settings → the graph refetches itself.
+    /// History: the 2026-12-04 wire fix (the tcpdump of the failing VM
+    /// suite: the save rebuilt the client but NOTHING re-queried — zero
+    /// /graph requests followed the Settings save, and the launch-401
+    /// full-screen error state stayed until the user noticed Retry) fired
+    /// this hook per KEYSTROKE. The 2026-12-07 redesign (user report:
+    /// per-keystroke refreshing during password entry was "excessive and
+    /// visually jarring") moved the probe + refetch into the one
+    /// deliberate `connect()` event (see `connect()`).
     var refetchGraph: (() -> Void)?
 
     init(
@@ -88,39 +89,32 @@ final class AppModel {
             guard let self else { return }
             self.client = self.clientFactory(self.config)
         }
-        // First-user auth fix: token edits (Settings SecureField binds the setter
-        // directly) must rebuild the client, or every retry probes with the
+        // First-user auth fix: token edits (Settings SecureField binds the
+        // setter directly) must rebuild the client, or every retry probes with the
         // launch-time tokenless client → 401 "missing or invalid bearer token".
         //
-        // WIREFIX 2026-12-04 — the rebuild ALONE was only half the fix (the
-        // tcpdump of the failing VM suite proved the dead end: launch tokenless
-        // → /graph 401 → full-screen error state → the user types credentials
-        // in Settings → the client rebuilds → ZERO /graph requests follow →
-        // the graph stays blank until the user notices the Retry button):
-        //   • a CLEAR (empty save / keychain removal) must NOT refetch — the
-        //     tokenless client cannot authorize anything; reset the
-        //     connection surface honestly and let the poll's next probe
-        //     re-report the truth;
-        //   • a SAVE must PROBE /meta (the connection state flips through the
-        //     fresh token — and the .connected flip refreshes the projects
-        //     list through ContentView's state observer) and FIRE the scene's
-        //     `refetchGraph` hook (AglogApp wires it to GraphModel.load()).
-        //     The SecureField fires the setter per keystroke; each fire
-        //     rebuilds the client (the existing behavior — the Keychain write
-        //     also runs per edit) and the fetch's generation guard keeps the
-        //     LAST fetch the winner, so a typing sequence is correct end to
-        //     end and only the completed token's fetch can land populated.
+        // 2026-12-07 REDESIGN (user report, verbatim: "in watching the
+        // automated testing, it looks like the GUI client tries to refresh
+        // the graph on every keystroke while the password is being entered.
+        // This is excessive and visually jarring. There should either be a
+        // discrete button or it should wait for some other discrete event").
+        // This RETIRES the 2026-12-04 wire-fix rationale ("a typing sequence
+        // is correct end to end" — functionally true, visually awful: a
+        // /meta probe plus a full graph refetch answered EVERY keystroke of
+        // password entry). The new split:
+        //   • a KEYSTROKE (this handler — the SecureField binding fires it
+        //     per write) persists + rebuilds the client ONLY: cheap and
+        //     local, and the next probe (the poll loop's ≤5 s cadence, or
+        //     the user's Connect) runs through the fresh secret — a
+        //     mid-session credential edit settles within one cadence with
+        //     zero jank;
+        //   • CONNECT is the one discrete network event (`connect()` — the
+        //     Settings Connect button / Return in the token field): ONE
+        //     probe + ONE refetch for a non-empty token, the honest state
+        //     reset for an empty one.
         config.tokenDidExternallyChange = { [weak self] in
             guard let self else { return }
             self.client = self.clientFactory(self.config)
-            guard !self.config.token.isEmpty else {
-                self.meta = nil
-                self.state = .idle
-                self.lastError = nil
-                return
-            }
-            Task { await self.probeOnce() }
-            self.refetchGraph?()
         }
     }
 
@@ -146,6 +140,39 @@ final class AppModel {
             state = .disconnected
             lastError = Self.describe(error)
         }
+    }
+
+    /// The DISCRETE connect action (2026-12-07 user report: the client
+    /// "tries to refresh the graph on every keystroke while the password is
+    /// being entered. This is excessive and visually jarring. There should
+    /// either be a discrete button or it should wait for some other
+    /// discrete event"). The one deliberate network event after a
+    /// credential edit — wired to Settings' Connect button
+    /// (`settings.connect`) and the token SecureField's onSubmit:
+    ///   • NON-EMPTY token: exactly ONE `/meta` probe (the connection state
+    ///     flips honestly through the fresh secret — the keystrokes already
+    ///     rebuilt the client) followed by ONE `refetchGraph` (the graph
+    ///     repopulates through the same generation-guarded path every
+    ///     Retry drives);
+    ///   • EMPTY token: the honest reset (meta=nil, .idle, no error) — zero
+    ///     network calls (a tokenless client cannot authorize anything; a
+    ///     fetch would be a doomed 401 round trip).
+    /// Keystrokes themselves stay silent (see the `tokenDidExternallyChange`
+    /// handler); the poll loop is the safety net — connection state
+    /// re-reports on its own within one ≤5 s cadence, so a mid-session
+    /// credential edit settles even if Connect is never pressed.
+    /// Traced as `connect_pressed` (token=set/empty) so a UI run can prove
+    /// the button/Return — not a keystroke — fired it.
+    func connect() async {
+        AglogTrace.event("connect_pressed", "token=\(config.token.isEmpty ? "empty" : "set")")
+        guard !config.token.isEmpty else {
+            meta = nil
+            state = .idle
+            lastError = nil
+            return
+        }
+        await probeOnce()
+        refetchGraph?()
     }
 
     /// M2.12: one poll's revision comparison. Gating (all of it): interval

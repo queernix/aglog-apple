@@ -54,9 +54,13 @@ struct AglogApp: App {
         // Retry. The scene wires AppModel's credential hook to the graph's
         // ONE refetch path (load() — the same generation-guarded fetch()
         // every Retry drives, so the newest fetch wins and the viewport is
-        // never auto-fitted): type credentials → close Settings → the graph
-        // populates itself. A token CLEAR does not fire this hook (AppModel
-        // resets the connection surface instead).
+        // never auto-fitted). 2026-12-07 semantics (the user's report:
+        // per-keystroke refetch during password entry is "excessive and
+        // visually jarring"): keystroke saves only persist + rebuild the
+        // client; this hook now fires ONLY from AppModel.connect() — the
+        // discrete Connect action (the settings.connect button or Return
+        // in the token field) — never per keystroke. An EMPTY-token Connect
+        // resets the connection surface instead (no fetch).
         model.refetchGraph = { Task { await graph.load() } }
         _inspectorModel = State(initialValue: InspectorModel(
             service: { model.service },
