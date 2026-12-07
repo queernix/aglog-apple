@@ -68,14 +68,19 @@ enum Destination: String, Hashable, CaseIterable, Identifiable {
 ///
 /// 2026-12-03 USER DIRECTIVE — THE VISIBLE CLAIM IS RETIRED: the pop-out
 /// escalation moved out of the window toolbar into the docked panel's
-/// own chrome (`inspectorPanelHeader`), where it stays. 2026-12-07: the
-/// no-claim risk MATERIALIZED (user hardware + att5 + UITests:1209 —
-/// the panel covered the trailing toolbar items, zero reflow), so the
-/// probe-proven fix restores the SECTION claim as ONE unconditional
-/// HIDDEN ToolbarItem declared by the inspector's own content: the
-/// section stays reserved, nothing renders. The full honest note — the
-/// verdict, the glassprobe mechanism, and the top-alignment connection —
-/// lives at the `.inspector` below.
+/// own chrome. 2026-12-07: the no-claim risk MATERIALIZED (user
+/// hardware + att5 + UITests:1209 — the panel covered the trailing
+/// toolbar items, zero reflow), so the fix restored the SECTION claim
+/// as ONE unconditional HIDDEN ToolbarItem — probe-proven on the 26.6.2
+/// VM, every gate green there… and STILL OVERLAPPING on the user's
+/// 26.7.3 build. The user's same-day directive retired the hidden item:
+/// "If the sidebar needs to have a toolbar claim, why not give it one?
+/// Then the popout button could go in there" — the standard
+/// inspector-with-toolbar paradigm (Mail, Xcode) claims the section BY
+/// DESIGN with REAL content. The pop-out button is the inspector's real
+/// ToolbarItem again (the M2.10 construction, restored); the full honest
+/// note — the verdict history, the glassprobe mechanism, and the
+/// closed-state rendering — lives at the `.inspector` below.
 struct ContentView: View {
     @Environment(AppModel.self) private var appModel
     /// The graph scene's model, created by `AglogApp` (M2.7) so the menu bar
@@ -382,13 +387,16 @@ struct ContentView: View {
         // the split view lays out around — the user's trace already proved
         // the CONTENT narrows by it (canvas frames track the panel).
         //
-        // 2026-12-03 USER DIRECTIVE — THE VISIBLE CLAIM IS RETIRED: the
-        // pop-out escalation "is an affordance OF the inspector (it
-        // tears the inspector off into its own window), so it belongs
-        // inside the inspector's sub-view, not the main window's
-        // toolbar." It lives in the docked panel's own chrome
-        // (`inspectorPanelHeader` below) and STAYS there — the fix below
-        // restores NO affordance to the window toolbar.
+        // 2026-12-03 USER DIRECTIVE — THE VISIBLE CLAIM IS RETIRED (an
+        // ERA, now superseded): the pop-out escalation "is an
+        // affordance OF the inspector (it tears the inspector off into
+        // its own window), so it belongs inside the inspector's
+        // sub-view, not the main window's toolbar" — it lived in the
+        // docked panel's own chrome until the 2026-12-07 hardware
+        // report convicted BOTH the no-claim AND the hidden-claim
+        // builds (the verdict below), and the user's follow-up
+        // directive gave the section its REAL content back: the
+        // pop-out IS the claim.
         //
         // 2026-12-07 VERDICT — THE DISCLOSED RISK MATERIALIZED: the
         // "unverified consequence" did not stay hypothetical. On user
@@ -420,20 +428,24 @@ struct ContentView: View {
         // clean (open: the trailing items reflow LEFT of the panel;
         // closed: no phantom glyph at the trailing end).
         //
-        // THE FIX — the hidden claim is no longer the documented
-        // FALLBACK, it IS the construction: ONE UNCONDITIONAL hidden
-        // item, declared by the inspector's own content below (the
-        // WWDC23-10161 placement). UNCONDITIONAL keeps the d91cd95
-        // conviction held — the item exists IDENTICALLY in both
-        // presented/dismissed states, no state-dependent toolbar
-        // content, no structural flip on toggle — and .hidden() renders
-        // nothing in either state, so the window toolbar gained no
-        // visible affordance (the pop-out remains the panel's chrome,
-        // per the directive above). The XCUI gates arbitrate the
-        // geometry on the VM harness: the no-intersection gate and the
-        // toolbar-slide assertions
-        // (testToolbarGeometryNoOverlapSearchTrailingAndBounded,
-        // testToolbarItemsShiftByPanelWidthOnInspectorToggle).
+        // THE FIX, TAKE TWO (2026-12-07, the user's directive — the
+        // hidden claim is RETIRED): the ONE UNCONDITIONAL item the
+        // inspector's own content declares below is the POP-OUT BUTTON
+        // — REAL content, the platform's own mechanism for the claim
+        // (WWDC23-10161's placement; the standard inspector-with-toolbar
+        // pattern, Mail/Xcode). The glassprobe's 'visible' arm verified
+        // exactly this geometry on the VM: the glyph renders inside the
+        // claimed section band over the panel and the toolbar reflows
+        // around it. UNCONDITIONAL keeps the d91cd95 conviction held —
+        // the item exists IDENTICALLY in both presented/dismissed
+        // states, no state-dependent toolbar structure, no structural
+        // flip on toggle. The XCUI gates arbitrate the geometry on the
+        // VM harness (the no-intersection gate and the toolbar-slide
+        // assertions —
+        // testToolbarGeometryNoOverlapSearchTrailingAndBounded,
+        // testToolbarItemsShiftByPanelWidthOnInspectorToggle); the
+        // user's 26.7.3 rebuild is the DECISIVE gate (the hidden claim
+        // passed every VM gate and still failed there).
         //
         // TOP ALIGNMENT (2026-12-03 report: "the top of the inspector
         // is also not aligned with the top of the window" — the panel's
@@ -442,49 +454,67 @@ struct ContentView: View {
         // the inspector path (the app-level banners sit ABOVE the
         // split view and push canvas and panel EQUALLY; the panel
         // content mounts with no padding of its own) — the band was the
-        // platform's rendering strip for the VISIBLE claim glyph.
-        // 2026-12-07 probe finding, superseding the 2026-12-03 theory
-        // that the strip was "held by the claimed section": with the
-        // claim HIDDEN the panel still hangs flush from the window
-        // content's top (probe capture: panel top flush, no band) — the
-        // hidden item reserves the toolbar SECTION (the horizontal
-        // reflow) without the panel-top strip. The XCUI top-alignment
-        // gate (Δy ≤ 12 vs the canvas top) still pins the contract.
+        // platform's rendering for the then-VISIBLE claim glyph.
+        // 2026-12-07 probe captures: with the claim HIDDEN the panel
+        // hangs flush from the window content's top, and — the
+        // load-bearing finding for THIS construction — the 'visible'
+        // arm (the real item below) shows the SAME flush top: the claim
+        // glyph renders in the section band OVER the panel and the
+        // panel runs up under the toolbar (glassprobe-visible-open1.png;
+        // the 2026-12-03 band did not reproduce in the probe's visible
+        // arm — a 26.6.2 VM capture vs the 2026-12-03 hardware report).
+        // The XCUI top-alignment gate (Δy ≤ 12 vs the canvas top) still
+        // pins the contract; the user's hardware run arbitrates the
+        // residue.
         .inspector(isPresented: $model.inspectorPresented) {
-            // The panel's own chrome (2026-12-03 user directive): the
-            // Tier-3 pop-out escalation lives IN the panel — a header row,
-            // top-trailing — reachable in the docked state ("if it isn't
-            // obvious, it isn't there"), one action from the surface it
-            // tears off. InspectorView itself stays chrome-free: the
-            // pop-out WINDOW (InspectorPanelView) renders the same view,
-            // and a "tear off" button inside the already-torn-off window
-            // would be nonsense.
-            VStack(spacing: 0) {
-                inspectorPanelHeader
-                InspectorView(model: inspectorModel, rootID: model.selection)
-            }
-            // THE SECTION CLAIM (2026-12-07, probe-verified — the verdict
-            // note above the `.inspector` carries the full story): the ONE
-            // hidden, UNCONDITIONAL ToolbarItem WWDC23-10161 requires the
-            // INSPECTOR'S OWN CONTENT to declare so the v26 toolbar engine
-            // reserves the inspector's toolbar SECTION — without it the
-            // toolbar spans to the window's trailing edge and the panel
-            // COVERS the trailing items (the convicted overlap). The item
-            // exists IDENTICALLY in both presented/dismissed states — no
-            // state-dependent toolbar content, no structural flip on
-            // toggle (the d91cd95 conviction) — and .hidden() renders
-            // nothing in either state (probe: no phantom glyph closed).
-            // The content is a plain Image with NO action and NO
-            // identifier — NOT the pop-out affordance and NOT its
-            // duplicate: the visible pop-out remains the panel's own
-            // chrome (`inspectorPanelHeader`, the standing 2026-12-03
-            // user directive); this item is pure platform mechanism — it
-            // reserves the section and renders nothing.
+            // The panel's content is chrome-free by design: the Tier-3
+            // pop-out escalation now lives in the inspector's own
+            // TOOLBAR SECTION (the 2026-12-07 user directive — ONE
+            // control that is BOTH the affordance and the section
+            // claim, reachable in the docked state the way Mail's and
+            // Xcode's inspector controls are). InspectorView itself
+            // stays chrome-free for the reason it always had: the
+            // pop-out WINDOW (InspectorPanelView) renders the same
+            // view, and a "tear off" button inside the
+            // already-torn-off window would be nonsense — the
+            // `.toolbar` below lives HERE, on the docked
+            // presentation only.
+            InspectorView(model: inspectorModel, rootID: model.selection)
+            // THE SECTION CLAIM, REAL CONTENT (2026-12-07, the user's
+            // directive — the verdict note above the `.inspector`
+            // carries the full history): the ONE unconditional
+            // ToolbarItem the INSPECTOR'S OWN CONTENT declares so the
+            // v26 toolbar engine reserves the inspector's toolbar
+            // SECTION — without it the toolbar spans to the window's
+            // trailing edge and the panel COVERS the trailing items
+            // (the convicted overlap) — is the POP-OUT BUTTON itself
+            // (WWDC23-10161's placement; the glassprobe 'visible' arm
+            // verified this geometry on the VM: the glyph renders in
+            // the section band over the panel, toolbar reflowing
+            // around it). The item exists IDENTICALLY in both
+            // presented/dismissed states — no state-dependent toolbar
+            // structure, no structural flip on toggle (the d91cd95
+            // conviction).
+            //
+            // CLOSED STATE (the disclosed consequence, probe-proven —
+            // glassprobe-visible-open0.png + the d91cd95 user catch):
+            // macOS 26 keeps the DISMISSED inspector's content
+            // mounted, so the item RENDERS in the closed-state main
+            // toolbar, trailing of the detail items — the platform's
+            // standard behavior for real inspector toolbar content,
+            // REPORTED to the user rather than hacked around (the
+            // 2026-12-03 "no button when closed" preference and this
+            // construction are in tension; the user's hardware run
+            // arbitrates). The documented one-line flip, if the user
+            // rejects the closed-state button: `.hidden(!graphModel.
+            // inspectorPresented)` on the item — a VALUE-driven hide
+            // (`ToolbarContent.hidden(Bool)`: the structure stays
+            // alive; NOT the convicted structural flip). NOT shipped:
+            // this pass ships the user's own design, uncut.
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Image(systemName: "rectangle.on.rectangle")
+                    inspectorPopoutButton
                 }
-                .hidden()
             }
             .inspectorColumnWidth(270)
             // M2.8 evidence: the inspector panel's global frame (the
@@ -500,8 +530,9 @@ struct ContentView: View {
             // (children: .contain) did NOT stop the hoist). On the
             // background layer the identifier still maps the panel's
             // full frame for the geometry gates while the content
-            // subtree — including the popout button — keeps its own
-            // identifiers.
+            // subtree keeps its own identifiers (the pop-out is not in
+            // the subtree at all anymore — it is the toolbar item
+            // above, hosted by the window's toolbar, not the panel).
             .background(
                 GeometryReader { geo in
                     Color.clear
@@ -529,10 +560,11 @@ struct ContentView: View {
         // 2026 guidance: "apply the modifier to the root of the split
         // view"). [2026-12-03: the inspector stopped declaring toolbar
         // content — the pop-out moved into the panel's chrome and the
-        // section claim was retired; 2026-12-07: the claim is BACK as one
-        // unconditional HIDDEN item (the verdict note at the `.inspector`
-        // above carries the full story); the pop-out stays in the panel's
-        // chrome.] The one
+        // section claim was retired; 2026-12-07: the claim came BACK as
+        // one unconditional HIDDEN item, FAILED on the user's 26.7.3
+        // hardware, and was retired the same day for the REAL item —
+        // the pop-out IS the claim now (the verdict note at the
+        // `.inspector` above carries the full story).] The one
         // developer seam — the CONDITIONAL d91cd95 added to the item —
         // stands convicted by the ANIMATION evidence, not by the
         // visibility catch it fixed: the user's ms trace (taken on the
@@ -543,17 +575,23 @@ struct ContentView: View {
         // (interleaved frames). Structural insertion/removal is
         // un-animated; dematerializing the item on close is the one
         // asymmetry between the directions. The FALSIFICATION
-        // EXPERIMENT (this change) removes it: the item is unconditional
+        // EXPERIMENT removed it: the item is unconditional
         // again, the section permanently claimed, nothing structurally
         // flips on toggle. The d91cd95 visibility conviction still stands
         // as a fact (macOS 26 keeps dismissed builder content mounted in
         // the main toolbar; no `.inspector` ToolbarPlacement case;
         // toolbarVisibility(_:for:) has no inspector section placement)
-        // — the pop-out item WILL render in the closed-state toolbar
-        // again, accepted for this pass; if the hypothesis holds, the
-        // follow-up hides that affordance WITHOUT structural flips, and
-        // if the snap persists instead, the machinery is convicted and
-        // Construction B (NSSplitViewController) proceeds.
+        // — and with the pop-out as the section's REAL item that
+        // consequence is the SHIPPED closed state now, not a
+        // prediction: the button renders in the closed-state toolbar
+        // (probe capture glassprobe-visible-open0.png), documented at
+        // the item's declaration above and asserted by the toggle gate.
+        // The value-driven `hidden(Bool)` flip documented there is the
+        // sanctioned follow-up if the user rejects it; a structural
+        // `if` never comes back (the d91cd95 conviction). If the
+        // overlap itself persists on the user's hardware instead, the
+        // machinery is convicted and Construction B
+        // (NSSplitViewController) proceeds.
         //
         // ONE ANIMATED TRANSACTION FOR THE WHOLE TOGGLE (the verified
         // mechanism, unchanged): ONE value-scoped implicit animation at
@@ -659,45 +697,48 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - M2.6→2026-12-03 the docked panel's own chrome
+    // MARK: - M2.6→2026-12-07 the inspector's own toolbar section item
 
-    /// The Tier-3 pop-out escalation, mounted where the user directed
-    /// (2026-12-03): INSIDE the docked panel — a top-trailing affordance
-    /// in the panel's header row. Same glyph, action, label, help, and the
-    /// STABLE accessibility identifier `inspector.toolbar.popout` (the
-    /// name says "toolbar" but it is an internal test/trace contract, not
-    /// user-facing copy — renaming would churn the XCUI and trace
-    /// contracts for no user-visible gain). The control exists exactly
-    /// while the panel does — it IS panel chrome — so the retired toolbar
-    /// slot's state-driven rendering treatment (opacity / hit-testing /
-    /// accessibilityHidden / the presented-disable) is gone WITH the slot:
-    /// popout frame events ⟺ panel presented is the new, honest trace
-    /// contract (the frame probe rides the button itself, via TraceFrame).
+    /// The Tier-3 pop-out escalation, restored to the home the platform
+    /// intends for it (the 2026-12-07 user directive — its third home
+    /// is the charm): the inspector's own toolbar SECTION, where ONE
+    /// control is BOTH the affordance and the claim that reserves the
+    /// section (WWDC23-10161; the standard inspector-with-toolbar
+    /// pattern, Mail/Xcode). Era history: M2.10 put it here first; the
+    /// 2026-12-03 directive moved it into the panel's chrome and
+    /// retired the claim (the overlap came back); the 2026-12-07
+    /// hidden-item claim passed every VM gate and still overlapped on
+    /// the user's 26.7.3 build, so the user moved the button back in.
+    /// Same glyph, action, label, help, and the STABLE accessibility
+    /// identifier `inspector.toolbar.popout` — whose "toolbar" now
+    /// describes its location honestly again.
     ///
-    /// The retired slot's CLOSED-state content ("Show Inspector",
-    /// `inspector.toolbar.reopen`) is deleted outright — the user: "when
-    /// the inspector sidebar is closed there shouldn't be a button there
-    /// at all." The persistent trailing Toggle Inspector button (same
-    /// glyph it always wore, same model path) remains the one-action way
-    /// back.
+    /// The item is UNCONDITIONAL (the d91cd95 conviction: no
+    /// state-dependent toolbar STRUCTURE), so the closed state keeps it
+    /// mounted and macOS 26 renders it in the dismissed toolbar — see
+    /// the claim note at the `.inspector` above (probe-proven; the
+    /// toggle gate asserts it; the one-line value-driven `hidden(Bool)`
+    /// flip is documented there if the user rejects it).
     ///
-    /// The disabled state stays payload-honest (visible-but-greyed, never
-    /// vanishing): with nothing fetched there is nothing to tear off.
-    private var inspectorPanelHeader: some View {
-        HStack {
-            Spacer(minLength: 8)
-            Button {
-                graphModel.showInspectorPanel()
-            } label: {
-                Label("Show Inspector as Panel", systemImage: "rectangle.on.rectangle")
-            }
-            .accessibilityLabel("Show inspector as panel")
-            .help("Open the inspector in a new window")
-            .disabled(!graphModel.hasPayload)
-            .accessibilityIdentifier("inspector.toolbar.popout")
-            .modifier(TraceFrame(id: "inspector.toolbar.popout"))
+    /// The retired-slot era's "Show Inspector" reopen content
+    /// (`inspector.toolbar.reopen`) stays deleted — the persistent
+    /// trailing Toggle Inspector button (same glyph it always wore,
+    /// same model path) remains the one-action way back.
+    ///
+    /// The disabled state stays payload-honest (visible-but-greyed,
+    /// never vanishing): with nothing fetched there is nothing to tear
+    /// off.
+    private var inspectorPopoutButton: some View {
+        Button {
+            graphModel.showInspectorPanel()
+        } label: {
+            Label("Show Inspector as Panel", systemImage: "rectangle.on.rectangle")
         }
-        .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+        .accessibilityLabel("Show inspector as panel")
+        .help("Open the inspector in a new window")
+        .disabled(!graphModel.hasPayload)
+        .accessibilityIdentifier("inspector.toolbar.popout")
+        .modifier(TraceFrame(id: "inspector.toolbar.popout"))
     }
 
     // MARK: - FR-10 export surface (app-level; see the VStack note in `body`)

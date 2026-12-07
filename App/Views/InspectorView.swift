@@ -24,12 +24,13 @@ struct InspectorView: View {
                     description: Text("Click a node in the graph to inspect its document.")
                 )
                 // Fill the inspector column (mirroring the .loading case):
-                // without this the empty state sizes intrinsically, the
-                // VStack{inspectorPanelHeader; InspectorView} centers as a
-                // unit in the .inspector region, and the panel header rides
-                // into the vertical middle instead of pinning to the top
-                // (VM-suite evidence: the popout rendered centered at
-                // y=431 in an 800-tall panel, top blank).
+                // without this the empty state sizes intrinsically and a
+                // short state view centers in the .inspector region instead
+                // of pinning to the top (VM-suite evidence from the
+                // panel-header era: the header stack rendered centered at
+                // y=431 in an 800-tall panel, top blank — the mechanism
+                // outlived the header: any intrinsically-sized state view
+                // under the docked inspector rides out of position).
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .textSelection(.enabled)
             case .loading:

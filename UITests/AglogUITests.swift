@@ -505,18 +505,21 @@ final class AglogUITests: XCTestCase {
         }
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
-        // PANEL-CHROME POP-OUT (2026-12-03 user directive): the pop-out
-        // escalation is no longer a toolbar element at all — it lives in
-        // the docked panel's own chrome (its header, top-trailing), so it
-        // exists exactly while the inspector is presented and this
-        // toolbar-vs-panel overlap gate is trivially safe with respect to
-        // it (it is INSIDE the panel it belongs to). The toolbar's
-        // inspector-section slot is gone in BOTH states; the remaining
-        // listed items are the ones the gate still protects.
+        // THE SECTION'S REAL ITEM (2026-12-07 user directive — the hidden
+        // claim passed every VM gate and still failed on their 26.7.3
+        // hardware): the pop-out escalation IS the inspector's toolbar
+        // claim now, so it renders in the claimed section band OVER the
+        // panel (probe glassprobe-visible-open1.png: glyph in the band,
+        // panel flush under the toolbar). It is deliberately NOT in the
+        // toolbarItems list below: that list's gate (b) protects the
+        // DETAIL items from panel overlap — the pop-out is EXPECTED to
+        // render within the panel's x-range, in its own band above the
+        // panel's content, so an intersection with the panel's frame is
+        // the platform's design here, not the convicted overlap.
         let popout = app.buttons["inspector.toolbar.popout"]
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
-            "the pop-out control must exist while the inspector is presented (mounted in the panel's chrome)"
+            "the pop-out control must exist while the inspector is presented (the inspector's own toolbar-section item)"
         )
 
         let toolbarItems = [
@@ -1214,31 +1217,32 @@ final class AglogUITests: XCTestCase {
         if !inspector.exists { toggle.press(forDuration: 0.3) } // PROBE: held press vs instant click
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
-        // PANEL-RESIDENT POP-OUT (2026-12-03 user directive: the pop-out is
-        // an affordance OF the inspector — "it tears the inspector off into
-        // its own window, so it belongs inside the inspector's sub-view, not
-        // the main window's toolbar"). The toolbar's inspector-section item
-        // is REMOVED ENTIRELY — no slot in EITHER state. This is NOT the
-        // falsified d91cd95 conditional flip (state-dependent insertion —
-        // the un-animated-pop culprit): the removal is UNCONDITIONAL, so no
+        // THE SECTION'S REAL ITEM (2026-12-07 user directive, retiring the
+        // hidden claim that failed on their 26.7.3 build): the pop-out is
+        // the inspector's own toolbar-section item again — REAL content,
+        // the platform's own claim mechanism (the Mail/Xcode
+        // inspector-with-toolbar pattern). This is NOT the falsified
+        // d91cd95 conditional flip (state-dependent insertion — the
+        // un-animated-pop culprit): the item is UNCONDITIONAL, no
         // state-dependent structural transition exists at all.
         //
-        // The pop-out control now lives in the docked panel's OWN chrome
-        // (its header, top-trailing) and exists exactly while the panel
-        // does: popout frame events ⟺ panel presented is the new, honest
-        // trace contract (the frame probe rides the button itself, not a
-        // permanently-mounted toolbar slot).
+        // The item is mounted in BOTH states (macOS 26 keeps the
+        // dismissed inspector's content mounted — probe capture
+        // glassprobe-visible-open0.png), so the retired panel-chrome
+        // era's "popout frame events ⟺ panel presented" trace contract
+        // is GONE: the button persists through the toggle and its
+        // frame events ride the toolbar's own section rebuild.
         //
-        // The content-swap's "Show Inspector" reopen affordance is RETIRED
-        // with the slot: `inspector.toolbar.reopen` must never appear in
-        // the AX tree in ANY state — the persistent trailing Toggle
+        // The content-swap's "Show Inspector" reopen affordance stays
+        // RETIRED: `inspector.toolbar.reopen` must never appear in the
+        // AX tree in ANY state — the persistent trailing Toggle
         // Inspector button (same glyph it always wore) is the one-action
         // way back, per the mouse-first rule.
         let popout = app.buttons["inspector.toolbar.popout"]
         let reopen = app.buttons["inspector.toolbar.reopen"]
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
-            "the pop-out control must exist while the inspector is presented (mounted in the panel's own chrome)"
+            "the pop-out control must exist while the inspector is presented (the inspector's own toolbar-section item)"
         )
         XCTAssertFalse(
             reopen.exists,
@@ -1310,30 +1314,42 @@ final class AglogUITests: XCTestCase {
         // 0.5s), not a fixed sleep that can cut a mid-animation frame as
         // the "final" position.
         //
-        // 2026-12-03 STAKES NOTE (the section-claim retirement): with the
-        // inspector's toolbar-section item REMOVED (the pop-out moved into
-        // the panel), these slide assertions are ALSO the arbiter of the
-        // M2.9 conviction — WWDC23-10161 says an inspector declaring no
-        // toolbar content claims no toolbar SECTION, and the M2.9-era
-        // trace showed the toolbar then spanning to the window edge with
-        // the full-height panel covering its trailing items (the 5th
-        // report). If macOS 26.7 still lays the un-claimed construction
-        // out that way, THESE gates go red (no slide / covered items) and
-        // the documented fallback is ToolbarContent.hidden(_:) — the
-        // gates are deliberately left intact to catch exactly that.
+        // 2026-12-07 STAKES NOTE (the section claim is REAL content now):
+        // these slide assertions are the arbiter of the restored
+        // construction — WWDC23-10161: an inspector whose content
+        // declares no toolbar content claims no toolbar SECTION, and
+        // BOTH the no-claim build AND the hidden-claim build failed on
+        // the user's hardware (the panel covered the trailing items,
+        // zero reflow — the 5th report, then the 26.7.3 report). The
+        // pop-out item is the claim; if macOS 26.7.3 still lays the
+        // real-content construction out wrong, THESE gates go red (no
+        // slide / covered items) and the next escalation leaves the
+        // SwiftUI `.inspector` path entirely (Construction B,
+        // NSSplitViewController) — the gates are deliberately left
+        // intact to catch exactly that.
         let beforeClose = currentTraceSequence()
         toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
         XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
-        // CLOSED-state contract (2026-12-03 user directive — FLIPPED from
-        // the content-swap era's "must expose the reopen affordance"):
-        // the closed state exposes NO inspector-slot control at all. The
-        // pop-out is panel chrome — with the panel gone, the button is
-        // gone with it (popout frame events ⟺ panel presented). The
-        // reopen affordance was retired along with the toolbar slot, so
-        // `inspector.toolbar.reopen` must not exist here either.
+        // CLOSED-state contract (2026-12-07 — flipped WITH EVIDENCE, not
+        // by preference): with the pop-out as the section's REAL item,
+        // macOS 26 keeps the DISMISSED inspector's content mounted and
+        // RENDERS the button in the closed-state main toolbar,
+        // trailing of the detail items (probe capture
+        // glassprobe-visible-open0.png; the d91cd95 user catch — the
+        // same behavior on hardware). The retired "popout ⟺ presented"
+        // contract died with the panel-chrome era; this assert pins the
+        // platform's actual rendering so a closed-state REGRESSION
+        // (the button vanishing = a structural flip sneaking back, or
+        // the item dropping from the toolbar) fails LOUDLY. The
+        // 2026-12-03 "no button when closed" preference and this
+        // construction are in tension — the user's hardware run
+        // arbitrates; the sanctioned one-line flip (value-driven
+        // `ToolbarContent.hidden(Bool)`, structure alive — NOT the
+        // convicted structural `if`) is documented at the item's
+        // declaration in ContentView.
         XCTAssertTrue(
-            popout.waitForNonExistence(timeout: 5),
-            "the closed state must expose no pop-out control — it is panel chrome and exists only while presented"
+            popout.waitForExistence(timeout: 5),
+            "the closed-state toolbar must still expose the pop-out item — macOS 26 keeps dismissed inspector content mounted (probe glassprobe-visible-open0.png); if it vanishes, a structural flip came back"
         )
         XCTAssertTrue(
             reopen.waitForNonExistence(timeout: 5),
@@ -1369,17 +1385,16 @@ final class AglogUITests: XCTestCase {
         // EXPOSING — close toggle runs; its window's FIRST per-item frame
         // events ARE the reopen-settled positions, and the open-phase
         // slide is asserted from those, inside `assertToolbarSlide`'s open
-        // branch, against the pre-open poles. The pop-out control still
-        // remounts WITH the panel (one structural fact: the control's
-        // existence is panel-scoped) and no reopen affordance ever
-        // appears.
+        // branch, against the pre-open poles. The pop-out item is mounted
+        // through the whole cycle (it survived the closed state above) —
+        // no reopen affordance ever appears.
         let beforeOpenPositions = liveTrackedItemX()
         let beforeOpen = currentTraceSequence()
         toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present again")
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
-            "the pop-out control must exist again with the reopened inspector (panel chrome)"
+            "the pop-out control must exist again with the reopened inspector (the section's real item)"
         )
         XCTAssertFalse(
             reopen.exists,
