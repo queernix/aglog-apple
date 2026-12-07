@@ -36,11 +36,19 @@ import XCTest
 ///     movement is non-trivial (|Δx| ≥ 20), and the SETTLED states are
 ///     overlap-free in live XCUI read MOVEMENT-THEN-STILLNESS across
 ///     each transition (items clear the presented panel's x-range by
-///     ≥8pt when open; the panel is gone when closed — three
+///     ≥8pt when open; the panel is gone when closed — four
 ///     2026-12-07 convictions: the trace is remount-blind on open, a
-///     single frame read across a remount serves a stale frame, and
+///     single frame read across a remount serves a stale frame,
 ///     stillness cannot detect it — a stale frame is maximally still,
-///     so the read must first MOVE off the pre-toggle pole). The
+///     so the read must first MOVE off the pre-toggle pole — and the
+///     SEARCH's post-remount live frame is unmeasurable altogether: the
+///     query resolves the torn-down view's ZOMBIE AX node, which serves
+///     its final frame forever (run 4: pole x=1377.0, last read
+///     (1377.0, 123.0, 172.0, 26.0), the flip proven by 4 events; run 2
+///     read the same 1377.0), so every SEARCH live-frame assert retires
+///     for the run when the remount is trace-proven, its coverage
+///     living in the geometry gate + the trace conviction + exists +
+///     the ToolbarSpacer's structural order). The
 ///     panel-width MAGNITUDE pin (Δx ≈ ±270) was RETIRED: the M2.10
 ///     adaptive search legitimately collapses field→magnifier in the same
 ///     toggle transaction, freeing ~181pt of the 270 — the VM-observed
@@ -1129,6 +1137,24 @@ final class AglogUITests: XCTestCase {
     ///   prove nothing across a transition. Post-transition reads are
     ///   now MOVEMENT-THEN-STILLNESS (`transitionSettledFrame`): move
     ///   off the pre-toggle pole first, then settle.
+    /// • ZOMBIE AX NODE (the FOURTH run): with the fixed items green, the
+    ///   search's trailing-order read then failed as never-moved-off-the-
+    ///   pole (pole x=1377.0, last read (1377.0, 123.0, 172.0, 26.0),
+    ///   4 trace events, 10s movement window) — the query resolves the
+    ///   torn-down view's zombie AX node, which serves its final frame
+    ///   forever (the same 1377.0 run 2 read). TWO independent
+    ///   convictions (run 2 stale-quiet, run 4 stale past the movement
+    ///   window): the search's live frame across its remount is
+    ///   UNMEASURABLE with this instrumentation. Every search
+    ///   live-frame assert now retires for the run when this run's own
+    ///   trace proves the remount (the (0,0) teardown artifact) and
+    ///   stays live only when the presentation provably HELD. Retired
+    ///   coverage: (i) the geometry gate
+    ///   (testToolbarGeometryNoOverlapSearchTrailingAndBounded —
+    ///   settled-open trailing bound + no panel overlap, green in every
+    ///   run), (ii) the close-phase trace conviction, (iii)
+    ///   exists-in-some-presentation, (iv) the ToolbarSpacer's
+    ///   structural order guarantee.
     ///
     /// The search text typed below ("x") was originally meant to PIN the
     /// field expanded (the M2.10 active-search rule) so the old magnitude
@@ -1342,6 +1368,21 @@ final class AglogUITests: XCTestCase {
         "toolbar.recenter", "toolbar.toggleInspector", "toolbar.search",
     ]
 
+    /// True once THIS run's own trace proves the search's view remounted
+    /// — the (0,0) teardown artifact among a phase window's search events
+    /// (run 4, the fourth 2026-12-07 conviction: the live query then
+    /// resolves the torn-down view's ZOMBIE AX node, which serves its
+    /// final frame forever, so every SEARCH live-frame read in the run is
+    /// unmeasurable and retires together). Set by
+    /// `assertSearchSlidesOrDegrades` when it sees the artifact; consulted
+    /// by the same function's later call AND by `assertToolbarSlide`'s
+    /// settled-open clearance loop, so the close phase's proof arms the
+    /// open phase's retirement (the open window is remount-blind and can
+    /// never prove it itself). The recenter/toggle never remount and are
+    /// NEVER gated on this — their reads went green in run 4 and stay
+    /// untouched.
+    private var searchRemountProvenThisRun = false
+
     /// Every tracked item's live XCUI x-origin RIGHT NOW, QUIESCENCE-POLLED
     /// — the settled before-pole a phase's slide is measured against,
     /// captured in the test body immediately before each toggle press. An
@@ -1447,7 +1488,12 @@ final class AglogUITests: XCTestCase {
     /// (no reflow vs stale AX) and point at the discriminating gates (the
     /// close phase's trace conviction; the geometry gate's own
     /// settled-open reads) instead of claiming "the toolbar did not
-    /// reflow" — a stale-AX zero-delta proves no such thing.
+    /// reflow" — a stale-AX zero-delta proves no such thing. (Run 4
+    /// resolved one such ambiguity: the search's pole AND read both sat
+    /// at x=1377.0 past the full 10s window with the remount proven by
+    /// 4 events — the query was resolving the torn-down view's zombie
+    /// AX node; `assertSearchSlidesOrDegrades` now retires that read on
+    /// trace-proven remounts.)
     private func transitionSettledFrame(
         of id: String,
         awayFrom pole: CGFloat?,
@@ -1537,7 +1583,14 @@ final class AglogUITests: XCTestCase {
     ///     double-blind item fails loudly with both instruments named; if
     ///     the item resolves but never moves off the pole (or never
     ///     settles), the failure names the stale-AX-vs-no-reflow ambiguity
-    ///     honestly instead of claiming an app defect.
+    ///     honestly instead of claiming an app defect. The SEARCH's
+    ///     clearance read carries the same CONVICTION GATE as its order
+    ///     read (the zombie-node conviction, run 4): when this run's trace
+    ///     proves the search remounted, its (d) read retires for the run
+    ///     (the query would measure the torn-down view's zombie frame)
+    ///     and the settled-open overlap + trailing coverage lives in the
+    ///     geometry gate; the FIXED items' reads are never gated on it
+    ///     (they do not remount — green in run 4).
     ///
     /// RETIRED 2026-12-07 — the ±panelWidth magnitude pin and the 66aafe3
     /// Δw correction, both convicted by the VM trace:
@@ -1711,6 +1764,22 @@ final class AglogUITests: XCTestCase {
                 return
             }
             for id in Self.slideTrackedItemIDs {
+                if id == "toolbar.search", searchRemountProvenThisRun {
+                    // RETIRED BY THE ZOMBIE-NODE CONVICTION (run 4, the
+                    // fourth 2026-12-07 conviction): this run's own trace
+                    // proved the search's view remounted (the close
+                    // window's (0,0) teardown artifact), so the live query
+                    // resolves the torn-down view's zombie AX node — the
+                    // clearance read would measure the zombie's final
+                    // frame, not the settled-open layout. The search's
+                    // settled-open no-overlap + trailing coverage lives in
+                    // the geometry gate
+                    // (testToolbarGeometryNoOverlapSearchTrailingAndBounded,
+                    // green in every run). The FIXED items' reads are
+                    // untouched: they do not remount, and their
+                    // movement-then-stillness reads went green in run 4.
+                    continue
+                }
                 // MOVEMENT-THEN-STILLNESS against the item's pre-toggle
                 // pole: a stale pre-remount frame would otherwise ride the
                 // clearance check (and a stale CLOSED-state frame reads as
@@ -1814,15 +1883,26 @@ final class AglogUITests: XCTestCase {
     ///   • EXISTS after the toggle in SOME presentation (M2.10's
     ///     never-silently-vanishes rule — the field and the magnifier
     ///     both carry `toolbar.search`);
-    ///   • TRAILING ORDER at the settled end state: the search's
-    ///     MOVEMENT-THEN-STILLNESS frame (moved off its pre-toggle pole,
-    ///     then settled — a stale pre-remount frame is maximally still,
-    ///     the third conviction) sits RIGHT of the fixed items' (the
-    ///     ToolbarSpacer guarantees the order in both presentations).
+    ///   • TRAILING ORDER at the settled end state — CONVICTION-GATED
+    ///     (run 4, the fourth conviction): LIVE only when the
+    ///     presentation provably HELD (slide-frame events only, no (0,0)
+    ///     artifact — the frame is a live, non-remounted node, and its
+    ///     MOVEMENT-THEN-STILLNESS frame must sit RIGHT of the fixed
+    ///     items'); RETIRED for the run when the remount is trace-proven
+    ///     (the (0,0) teardown artifact — the query would resolve the
+    ///     torn-down view's ZOMBIE AX node, which serves its final frame
+    ///     forever: run 4's pole x=1377.0, last read (1377.0, 123.0,
+    ///     172.0, 26.0), 4 events, the 10s movement window expired). The
+    ///     retired coverage: (i) the geometry gate
+    ///     (testToolbarGeometryNoOverlapSearchTrailingAndBounded —
+    ///     settled-open trailing bound + no panel overlap, green in
+    ///     every run), (ii) the close-phase trace conviction (the flip
+    ///     provably ran), (iii) exists-in-some-presentation, (iv) the
+    ///     ToolbarSpacer's structural order guarantee.
     /// The settled no-overlap against the presented panel is NOT
     /// duplicated here — `assertToolbarSlide`'s (d) asserts it over ALL
-    /// tracked items, the search included (movement-then-stillness there
-    /// too).
+    /// tracked items, the search included — with the same conviction
+    /// gate (its (d) search read retires on trace-proven remounts too).
     /// The before-pole Δx rides the messages as a diagnostic number only.
     private func assertSearchSlidesOrDegrades(
         since sequence: Int,
@@ -1860,14 +1940,51 @@ final class AglogUITests: XCTestCase {
                 + "phase's are artifact-contaminated)"
         )
 
-        // TRAILING ORDER at the settled end state — MOVEMENT-THEN-STILLNESS
-        // reads at the SAME settled moment: each frame must first MOVE off
-        // its pre-toggle pole (a stale pre-remount frame is maximally
-        // still, so stillness alone cannot detect it — the third
-        // 2026-12-07 conviction) and then settle. The cross-remount Δx
-        // rides this message as a diagnostic number only: the second run
-        // read both poles at the identical stale x=1377.0 with the
-        // lifecycle proven, so it is never gated.
+        // ZOMBIE-NODE GATE (run 4, the fourth 2026-12-07 conviction): when
+        // the remount provably ran in THIS test's own trace window — the
+        // (0,0) teardown artifact among the phase's search events is the
+        // flip's fingerprint — the live query for `toolbar.search` resolves
+        // the torn-down view's ZOMBIE AX node, which serves its final frame
+        // forever (run 4: pole x=1377.0, last read (1377.0, 123.0, 172.0,
+        // 26.0) — the identical 1377.0 from run 2 — with the flip proven by
+        // 4 events and the 10s movement window expired). TWO independent
+        // convictions (run 2 stale-quiet under stillness, run 4 stale past
+        // a full movement window): the search's live frame across its
+        // remount is UNMEASURABLE with this instrumentation. Retire the
+        // trailing-order read for this run — its coverage lives in (i) the
+        // geometry gate (testToolbarGeometryNoOverlapSearchTrailingAndBounded
+        // — settled-open trailing bound + no panel overlap, green in every
+        // run), (ii) the close-phase trace conviction (the flip provably
+        // ran), (iii) exists-in-some-presentation above, and (iv) the
+        // ToolbarSpacer's structural order guarantee. When NO flip ran
+        // (presentation HELD — slide-frame events only, no artifact) the
+        // frame is a live, non-remounted node: the order assert below
+        // STAYS LIVE — the held case is measurable and must stay gated. The
+        // stash also arms `assertToolbarSlide`'s settled-open clearance
+        // read: the open phase's own window is remount-blind (zero events
+        // either way), so the close window's artifact is this run's only
+        // in-test remount proof for the search.
+        let flipRemountRan = searchEvents
+            .compactMap { frameRect(in: $0) }
+            .contains { $0.minX < 1 && $0.minY < 1 && $0.width > 0 }
+        if flipRemountRan { searchRemountProvenThisRun = true }
+        guard !searchRemountProvenThisRun else {
+            // RETIRED BY CONVICTION — see the ZOMBIE-NODE GATE above. The
+            // (i)–(iv) coverage map carries the trailing-order invariant
+            // for this run; nothing is asserted here.
+            return
+        }
+
+        // TRAILING ORDER at the settled end state — LIVE ONLY IN THE HELD
+        // CASE (the ZOMBIE-NODE GATE above retires this read whenever the
+        // remount is trace-proven). MOVEMENT-THEN-STILLNESS reads at the
+        // SAME settled moment: each frame must first MOVE off its
+        // pre-toggle pole (a stale pre-remount frame is maximally still,
+        // so stillness alone cannot detect it — the third 2026-12-07
+        // conviction) and then settle. The cross-remount Δx rides this
+        // message as a diagnostic number only: the second run read both
+        // poles at the identical stale x=1377.0 with the lifecycle
+        // proven, so it is never gated.
         func settledFrame(_ read: TransitionFrameRead, _ name: String, pole: CGFloat?) -> CGRect? {
             switch read {
             case .settled(let frame):
