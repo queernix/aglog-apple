@@ -1400,21 +1400,41 @@ final class AglogUITests: XCTestCase {
         // The content regression stays pinned: the canvas narrows with the
         // panel on open (it already did in the user's trace — keep it so).
         // Deliberately still trace-based on the open window: the canvas is
-        // a stable non-remounting view (green in every run) — untouched by
-        // the fifth conviction, which convicts only the open phase's
-        // toolbar-item live reads.
-        let canvasEvents = try traceLines(since: beforeOpen)
+        // a stable non-remounting view — untouched by the fifth conviction,
+        // which convicts only the open phase's toolbar-item live reads.
+        //
+        // 2026-12-07 run-6 fix (this check had NEVER executed before — runs
+        // 1-5 died at earlier asserts with continueAfterFailure=false, so
+        // its two latent bugs surfaced only when the restructure moved it
+        // ahead of the exposing close): (a) the open window may emit as
+        // few as ONE canvas event (run 6: only the settled w=862 — the
+        // .smooth animation's intermediate frames coalesce in the trace
+        // nondeterministically), so an animation-cadence count gate is not
+        // an app invariant; (b) the narrowing is a WIDTH change — the panel
+        // claims the TRAILING side, the x-origin stays constant (148
+        // throughout run 6's trace) — so the honest measurement is the
+        // pre-toggle settled width against the window's LAST settled
+        // width, never an x-origin delta.
+        let allCanvasLines = try traceLines(since: 0)
             .filter { $0.contains("ev=frame") && $0.contains("id=graph.canvas") }
-        if canvasEvents.count >= 2,
-           let firstX = frameX(in: canvasEvents[0]),
-           let lastX = frameX(in: canvasEvents[canvasEvents.count - 1]) {
-            let delta = abs(lastX - firstX)
+        let seqOf: (String) -> Int = { Int(self.field("seq", in: $0) ?? "") ?? 0 }
+        let widthOf: (String) -> CGFloat? = { self.frameRect(in: $0)?.width }
+        let preToggleWidth = allCanvasLines
+            .filter { seqOf($0) <= beforeOpen }
+            .compactMap(widthOf).last
+        let openSettledWidth = allCanvasLines
+            .filter { seqOf($0) > beforeOpen }
+            .compactMap(widthOf).last
+        if let preToggleWidth, let openSettledWidth {
+            let delta = abs(preToggleWidth - openSettledWidth)
             XCTAssertLessThanOrEqual(
                 abs(delta - panelWidth), 20,
-                "canvas must narrow by the measured panel width on open (Δ=\(delta), panel=\(panelWidth))"
+                "canvas must narrow by the measured panel width on open (pre-open w=\(preToggleWidth), open-settled w=\(openSettledWidth), Δ=\(delta), panel=\(panelWidth))"
             )
         } else {
-            XCTFail("canvas frame events missing on inspector open — the content no longer reflows")
+            XCTFail(
+                "canvas settled widths missing on inspector open (pre-open w=\(preToggleWidth.map(String.init) ?? "unreadable"), open-settled w=\(openSettledWidth.map(String.init) ?? "unreadable")) — the content no longer reflows or the trace cannot referee it"
+            )
         }
 
         // THE EXPOSING CLOSE: a second close toggle. Its window's FIRST
