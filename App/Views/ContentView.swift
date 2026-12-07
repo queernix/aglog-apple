@@ -440,8 +440,16 @@ struct ContentView: View {
             // M2.8 evidence: the inspector panel's global frame (the
             // geometry the toolbar no-overlap gates and the trace
             // compare the toolbar items against), + the XCUI identifier
-            // the UI tests query.
+            // the UI tests query. children: .contain is LOAD-BEARING:
+            // without it macOS 26 hoists this container identifier over
+            // every descendant's own identifier in the AX tree (the
+            // panel-header popout surfaced as identifier
+            // 'inspector.panel' instead of 'inspector.toolbar.popout',
+            // so the popout gates found nothing — VM-suite evidence,
+            // two runs). .contain keeps the children as distinct AX
+            // elements with their own identifiers.
             .accessibilityIdentifier("inspector.panel")
+            .accessibilityElement(children: .contain)
             .background(
                 GeometryReader { geo in
                     Color.clear
