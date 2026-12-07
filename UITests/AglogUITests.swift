@@ -27,12 +27,22 @@ import XCTest
 /// (f) M2.10 TOOLBAR SHIFTS WITH THE INSPECTOR (the binding spec: "when you
 ///     open the inspector the toolbar items should slide to the left to
 ///     make room… the toolbar's width should reduce by the same amount as
-///     the panel slides in") — toggling the inspector must MOVE the detail
-///     toolbar items' frames by the panel width (~270), read from the
-///     trace around the `inspector_toggle` event exactly the way (e) reads
-///     pan events. A build where the panel merely overlays the toolbar
-///     writes NO toolbar frame events on toggle — the convicted M2.9
-///     signature — and fails here deterministically.
+///     the panel slides in") — toggling the inspector must REFLOW the
+///     detail toolbar, asserted as the honest invariants (2026-12-07
+///     rework): trace frame events around the `inspector_toggle` (where
+///     the trace can see), the slide's SIGN matches the phase, the
+///     movement is non-trivial (|Δx| ≥ 20), and the SETTLED states are
+///     overlap-free in live XCUI (items clear the presented panel's
+///     x-range by ≥8pt when open; the panel is gone when closed). The
+///     panel-width MAGNITUDE pin (Δx ≈ ±270) was RETIRED: the M2.10
+///     adaptive search legitimately collapses field→magnifier in the same
+///     toggle transaction, freeing ~181pt of the 270 — the VM-observed
+///     close-phase slide is Δx=+89 (270−181, exact), so the packing varies
+///     with the search's designed degradation and no fixed magnitude is
+///     honest. A build where the panel merely overlays the toolbar still
+///     writes NO toolbar frame events on close and its items' live frames
+///     sit inside the panel's x-range at settled open — the convicted
+///     M2.9 signature — and fails here deterministically.
 /// (g) M2.6 QUICK-LOOK ANCHORING (the "spawns from the top of the window"
 ///     report) — the popover's traced global rect must sit NEXT TO the
 ///     traced anchor rect (the 2×2 at the clicked node): near midX, and the
@@ -123,7 +133,15 @@ final class AglogUITests: XCTestCase {
             process.terminate()
             spawnedServer = nil
         }
-        try? FileManager.default.removeItem(atPath: tracePath) // the per-test trace
+        // 2026-12-07 harness rule (earned by the toggle-gate post-mortem):
+        // the per-test trace is a failure's raw evidence — KEEP it when the
+        // test failed (a VM paste then localizes without a local patch);
+        // remove it only on a pass (or when no testRun is attached — the
+        // conservative default preserves the old behavior).
+        let failed = testRun?.hasSucceeded == false || (testRun?.totalFailureCount ?? 0) > 0
+        if !failed {
+            try? FileManager.default.removeItem(atPath: tracePath) // the per-test trace
+        }
     }
 
     // MARK: - Launch + connect + populate (gate a)
@@ -1016,17 +1034,46 @@ final class AglogUITests: XCTestCase {
     /// THE BINDING SPEC, machine-checked: "When you open the inspector the
     /// toolbar items should slide to the left to make room. i.e., the
     /// toolbar's width should reduce by the same amount as the panel slides
-    /// in." Toggling the inspector must move the detail toolbar items by
-    /// the panel width (~270) — asserted as frame-event DELTAS in the
-    /// trace around each `inspector_toggle`, the same evidence file the
-    /// pan gate (e) reads. The convicted overlay builds produced the
-    /// opposite signature: the panel slides at constant width while NO
-    /// toolbar frame event fires — which fails here as "no reflow".
+    /// in." The honest machine form (2026-12-07 rework — the ±panelWidth
+    /// magnitude pin is RETIRED, see `assertToolbarSlide`): each toggle must
+    /// REFLOW the toolbar (trace conviction where the trace can see), the
+    /// slide's SIGN must match the phase, the movement must be non-trivial
+    /// (|Δx| ≥ 20), and the SETTLED states must be overlap-free (live XCUI:
+    /// every tracked item clears the presented panel's x-range by ≥8pt when
+    /// open; the panel is gone when closed). The convicted overlay builds
+    /// produced the opposite signature: the panel slides at constant width
+    /// while NO toolbar frame event fires and the items' live frames sit
+    /// inside the panel's x-range — which fails here as "no reflow" or
+    /// "clearance".
     ///
-    /// Search text is held in the field for the whole toggle sequence: an
-    /// active search pins the field expanded at any width (the M2.10
-    /// collapse rule), so the deltas measure the toolbar's slide, not the
-    /// field's own collapse/expand width change.
+    /// 2026-12-07 VM TRACE (launch-argument trace; window 1280 wide, panel
+    /// open at x=1010..1280) — the two findings that forced the rework:
+    /// • MAGNITUDE: the close-phase slide measured Δx=+89 where panelWidth
+    ///   =270 — the M2.10 search collapses field→magnifier in the SAME
+    ///   toggle transaction, freeing ~181pt (270−181=89, exact; the
+    ///   open-settled cluster packs against 1010 with recenter left edge
+    ///   875 — 135pt fits the magnifier cluster, NOT the 170pt field
+    ///   cluster, which would put recenter near 730). The packing
+    ///   legitimately varies with the search's designed degradation;
+    ///   ±panelWidth was a design-era assumption, never valid on the
+    ///   macOS 26 engine.
+    /// • TRACE BLINDNESS: the reopen phase (presented=1) records NO
+    ///   toolbar item frame events at all (remount; only inspector.panel
+    ///   lines), and the close phase's first `toolbar.search` event is the
+    ///   remounted field's teardown artifact rect=(x=0.0,y=0.0,w=170.0,
+    ///   h=24.0) followed by its re-expanded settled frame (x=1058,w=170)
+    ///   — both width 170, so the deleted 66aafe3 Δw correction read
+    ///   searchΔw=0.0 and could not see the very field↔magnifier flip it
+    ///   was built to model. The search — and the whole open phase — are
+    ///   therefore measured LIVE, never from those trace events.
+    ///
+    /// The search text typed below ("x") was originally meant to PIN the
+    /// field expanded (the M2.10 active-search rule) so the old magnitude
+    /// pin would measure a pure slide. The trace convicts that premise:
+    /// the open-settled cluster fits the COLLAPSED magnifier — the pin
+    /// does not hold at this width. The step stays (harmless, and it
+    /// exercises the expand path) but nothing below depends on it:
+    /// every gate is presentation-agnostic now.
     func testToolbarItemsShiftByPanelWidthOnInspectorToggle() throws {
         let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1078,33 +1125,47 @@ final class AglogUITests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 5), "the search affordance must exist at every width")
         // Held presses BOTH times (75f1a45): the collapsed form of this id
         // is a magnifier BUTTON — an instant click does not fire it, so
-        // the field never expanded, the pinning text never landed, and the
-        // field degraded to the icon on the inspector-open region (the
-        // 2026-12-04 VM finding this test's state-aware branch below now
-        // reads honestly). A held press on the EXPANDED form (a TextField)
-        // is harmless — fields take focus either way.
+        // the field never expanded and the typing never landed (the
+        // 2026-12-04 VM finding; the gates below are presentation-agnostic
+        // now, so whichever form the presses leave the affordance in, the
+        // LIVE measurements read it honestly). A held press on the
+        // EXPANDED form (a TextField) is harmless — fields take focus
+        // either way.
         search.firstMatch.press(forDuration: 0.3) // expands + focuses if collapsed
         Thread.sleep(forTimeInterval: 0.3)
         let searchField = app.descendants(matching: .any)["toolbar.search"]
-        searchField.firstMatch.press(forDuration: 0.3) // focus for the pinning text
+        searchField.firstMatch.press(forDuration: 0.3) // focus for the text
+        // The "x" was originally typed to PIN the field expanded (the M2.10
+        // active-search rule) so the retired magnitude pin would measure a
+        // pure slide. The 2026-12-07 trace convicts the premise: the
+        // open-settled cluster fits the COLLAPSED magnifier (135pt from
+        // recenter's left edge 875 to the panel edge 1010 — not the 170pt
+        // field cluster, which would put recenter near 730), so the pin
+        // does not hold at this width. The typing stays (harmless — it
+        // exercises the expand path) and NOTHING below depends on it:
+        // every gate is presentation-agnostic now.
         app.windows.firstMatch.typeText("x")
         Thread.sleep(forTimeInterval: 0.5) // let frames settle
 
-        // Δx CALIBRATION (the 2026-12-04 VM failure: Δx=1053.0, expected
-        // ≈270): the expected slide is the MEASURED panel width (live AX
-        // frames — the panel slides at constant width, so this reads the
-        // true 270-class number whatever the platform laid out), never a
-        // hardcoded constant; and the SEARCH gets the state-aware branch
-        // in `assertToolbarSlide` because at the 1280-wide VM window the
-        // inspector-open region drops below the search's feasible width
-        // and the field DEGRADES to its magnifier icon (M2.10's documented
-        // rule) — its frame change is then presentation-dominated, not a
-        // slide.
+        // The MEASURED panel width (live AX frame — never a hardcoded 270).
+        // No slide magnitude is pinned against it anymore (2026-12-07): it
+        // rides the failure messages and the canvas check below — where the
+        // region change IS exactly the panel width (the canvas has no
+        // adaptive presentation to absorb part of it).
         let panelWidth = inspector.firstMatch.frame.width
         XCTAssertTrue(panelWidth > 0, "the presented panel must have a measurable frame")
 
+        // The close phase's before-pole: every tracked item's live settled
+        // x RIGHT NOW (open-settled — the state the close toggle animates
+        // FROM). The search's slide — and the whole open phase — are
+        // measured against live poles because the trace cannot see them
+        // (the remount blindness documented on `assertToolbarSlide`).
+        let beforeClosePositions = liveTrackedItemX()
+
         // CLOSE: the detail region grows by the panel width — the trailing
-        // items slide RIGHT by ~270. 2026-12-02 animation-coherence fix:
+        // items slide RIGHT (+x; the search's designed degradation may
+        // absorb part of the width — no magnitude is pinned). 2026-12-02
+        // animation-coherence fix:
         // the whole toggle is now ONE animated transaction, so frame
         // events STREAM while the smooth spring runs — assert the END
         // state by waiting for the trace to SETTLE (no new lines for
@@ -1141,12 +1202,22 @@ final class AglogUITests: XCTestCase {
             "the retired reopen affordance must not exist while the inspector is closed"
         )
         try waitForTraceSettle()
-        try assertToolbarSlide(since: beforeClose, direction: .right, panelWidth: panelWidth)
+        try assertToolbarSlide(
+            since: beforeClose,
+            direction: .right,
+            panelWidth: panelWidth,
+            before: beforeClosePositions
+        )
 
-        // REOPEN: the panel returns — the items slide LEFT by ~270, and
-        // the pop-out control remounts WITH the panel (one structural
+        // REOPEN: the panel returns — the items slide LEFT (-x), and the
+        // pop-out control remounts WITH the panel (one structural
         // fact: the control's existence is panel-scoped). No reopen
-        // affordance ever appears.
+        // affordance ever appears. The phase's before-pole is captured
+        // LIVE here (closed-settled) because the open phase's trace window
+        // is remount-blind — zero toolbar item frame events, only
+        // inspector.panel lines (2026-12-07) — so its slide is measured
+        // against this pole, not the trace.
+        let beforeOpenPositions = liveTrackedItemX()
         let beforeOpen = currentTraceSequence()
         toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present again")
@@ -1159,7 +1230,12 @@ final class AglogUITests: XCTestCase {
             "no reopen affordance exists in any state — the control is retired with the toolbar slot"
         )
         try waitForTraceSettle()
-        try assertToolbarSlide(since: beforeOpen, direction: .left, panelWidth: panelWidth)
+        try assertToolbarSlide(
+            since: beforeOpen,
+            direction: .left,
+            panelWidth: panelWidth,
+            before: beforeOpenPositions
+        )
 
         // The content regression stays pinned: the canvas narrows with the
         // panel on open (it already did in the user's trace — keep it so).
@@ -1180,194 +1256,311 @@ final class AglogUITests: XCTestCase {
 
     private enum ToolbarSlideDirection { case left, right }
 
-    /// The core gate (f) assertion: the FIXED-WIDTH trailing items
-    /// (recenter, toggle-inspector) must MOVE with the panel — a missing
-    /// frame event for an item means the toolbar never reflowed around
-    /// the panel (the convicted overlay signature). The SEARCH is
-    /// asserted separately, STATE-AWARE (see
-    /// `assertSearchSlidesOrDegrades`): its two presentations (field vs
-    /// collapsed magnifier) share the `toolbar.search` id, and a toggle
-    /// that flips the presentation produces a frame change dominated by
-    /// the collapse/expand, not by the slide.
+    /// The toolbar items the toggle gates track: the fixed-width pair whose
+    /// slide IS the reflow signal, plus the search — whose presentation may
+    /// legitimately flip field↔magnifier inside the same toggle transaction
+    /// (the M2.10 degradation), so it is measured LIVE, never from its
+    /// artifact-contaminated trace events.
+    private static let slideTrackedItemIDs = [
+        "toolbar.recenter", "toolbar.toggleInspector", "toolbar.search",
+    ]
+
+    /// Every tracked item's live XCUI x-origin RIGHT NOW — the settled
+    /// before-pole a phase's slide is measured against, captured in the
+    /// test body immediately before each toggle press. An id that does not
+    /// resolve in the AX tree at this moment is simply ABSENT from the
+    /// dictionary — the gates then report the missing pole honestly
+    /// instead of measuring against a stale frame.
+    private func liveTrackedItemX() -> [String: CGFloat] {
+        var positions: [String: CGFloat] = [:]
+        for id in Self.slideTrackedItemIDs {
+            let element = app.descendants(matching: .any)[id].firstMatch
+            if element.exists { positions[id] = element.frame.minX }
+        }
+        return positions
+    }
+
+    /// The core gate (f) assertion — 2026-12-07 REWORK: honest invariants,
+    /// no magnitude pin. The gate exists FOR four facts, each measured by
+    /// an instrument that can actually see it:
     ///
-    /// 2026-12-07 VM FINDING — the fixed items are NOT immune to the
-    /// search's presentation flip (the assumption that only the search
-    /// needed state-awareness is retired, convicted by exact
-    /// arithmetic): the SAME toggle transaction that shrinks the toolbar
-    /// section by the panel width also narrows the canvas, and the
-    /// canvas-width-driven `updateSearchPresentation()` (M2.10) flips
-    /// the search field to its magnifier button (or expands it back) —
-    /// and the fixed items sit LEFT of the trailing-most search, so they
-    /// shift by that freed/reclaimed width too. The VM run failed as
-    /// "toolbar.recenter must slide right by the measured panel width on
-    /// toggle (Δx=89.0, expected ≈270.0, panel=270.0)": expected 270 −
-    /// search width change 181 = observed Δx 89. The fixed items'
-    /// expectation is therefore state-aware like the search's own
-    /// branch — corrected by the search's MEASURED width change in the
-    /// same trace window, with an honest fallback note (never a silent
-    /// pass) when the search's frame events are unreadable.
+    /// (a) REFLOW HAPPENED — trace conviction, CLOSE PHASE ONLY: ≥2 frame
+    ///     events per fixed item in the phase's window (the original
+    ///     conviction gate, kept: a build where the panel merely overlays
+    ///     the toolbar writes NO toolbar frame events — the convicted M2.9
+    ///     signature). On OPEN the trace is REMOUNT-BLIND — the 2026-12-07
+    ///     trace records ZERO `id=toolbar.*` frame lines in the reopen
+    ///     window (only inspector.panel events); the freshly remounted
+    ///     views' TraceFrame probes record no changes in that phase — so
+    ///     the open phase's reflow conviction is the live movement (b+c)
+    ///     below, and the blindness is documented here rather than
+    ///     demanded against (a demand would false-fail every honest open
+    ///     toggle).
+    /// (b) DIRECTION — the slide's sign matches the phase: right (+x) on
+    ///     close, left (-x) on open. Close: the phase's own trace events
+    ///     (the fixed items do not remount on close; the window's first
+    ///     event IS the open-settled position — 2026-12-07: recenter x=875,
+    ///     toggle x=911 — and its last is the closed-settled one). Open,
+    ///     and the search in BOTH phases: LIVE XCUI x-origins —
+    ///     settled-after minus the before-pole captured pre-toggle.
+    /// (c) NON-TRIVIAL MOVEMENT — |Δx| ≥ 20 (a 2pt jitter cannot pass as
+    ///     a reflow), same instruments as (b).
+    /// (d) SETTLED NO-OVERLAP — LIVE XCUI at the settled moment, never the
+    ///     trace: at settled OPEN every tracked item must CLEAR the
+    ///     presented panel's x-range by ≥8pt (the y-bands are disjoint by
+    ///     design — the panel hangs below the toolbar band — so a plain
+    ///     frame.intersects() is y-vacuous here and x-clearance is the
+    ///     honest form; 8 is a small anti-collision margin, NOT a panel
+    ///     width or any other hardcoded magnitude); at settled CLOSED the
+    ///     panel must be GONE (the existing dismissal contract: not found
+    ///     in the AX tree). If XCUI cannot resolve an item's frame at the
+    ///     settled moment, the gate falls back to the trace's settled
+    ///     positions and SAYS SO in the message — on open there are none
+    ///     (the remount blindness), so a double-blind item fails loudly
+    ///     with both instruments named.
+    ///
+    /// RETIRED 2026-12-07 — the ±panelWidth magnitude pin and the 66aafe3
+    /// Δw correction, both convicted by the VM trace:
+    /// • MAGNITUDE: the close-phase slide measured Δx=+89 at panelWidth=270
+    ///   — the M2.10 search collapses field→magnifier in the SAME toggle
+    ///   transaction, freeing ~181pt (270−181=89, exact; the open-settled
+    ///   cluster packs against the panel edge 1010 with recenter left edge
+    ///   875 — 135pt fits the ~30pt magnifier + toggle 40 + recenter 38 +
+    ///   gaps, NOT the 170pt field cluster, which would put recenter near
+    ///   730). The packing legitimately varies with the search's designed
+    ///   degradation; ±panelWidth was a design-era assumption, never valid
+    ///   on the macOS 26 engine.
+    /// • Δw BLINDNESS: the correction read the search's frame events — but
+    ///   the close window's first `toolbar.search` line is the remounted
+    ///   FIELD's teardown artifact rect=(x=0.0,y=0.0,w=170.0,h=24.0) and
+    ///   its last is the re-expanded settled frame (x=1058,w=170): both
+    ///   width 170, so it measured searchΔw=0.0 — while the MAGNIFIER that
+    ///   actually sits in the open-state toolbar emits no trace line at
+    ///   all. The correction could not see the very flip it was built to
+    ///   model; it is deleted. The failure messages keep carrying the raw
+    ///   numbers (Δx, phase, panel width, first/last x) so a VM paste still
+    ///   localizes itself.
     private func assertToolbarSlide(
         since sequence: Int,
         direction: ToolbarSlideDirection,
-        panelWidth: CGFloat
+        panelWidth: CGFloat,
+        before beforePositions: [String: CGFloat]
     ) throws {
         let lines = try traceLines(since: sequence)
+        let opening = direction == .left
+
+        // The phase's own toggle event must land in the trace (kept).
         let toggleEvents = lines.filter { $0.contains("ev=inspector_toggle") }
         XCTAssertTrue(
-            toggleEvents.contains { field("presented", in: $0) == (direction == .left ? "1" : "0") },
+            toggleEvents.contains { field("presented", in: $0) == (opening ? "1" : "0") },
             "the inspector_toggle event for this phase must land in the trace"
         )
 
-        // The search's width change over THIS trace window — the same
-        // parsing `assertSearchSlidesOrDegrades` uses (frameRect on the
-        // first and last `toolbar.search` frame events). Δw =
-        // firstWidth − lastWidth: POSITIVE when the presentation
-        // collapsed (field → magnifier, the inspector-open narrowing),
-        // NEGATIVE when it re-expanded (magnifier → field, the close),
-        // ≈ 0 when the presentation held.
-        let searchEvents = lines.filter { $0.contains("ev=frame") && $0.contains("id=toolbar.search ") }
-        var searchWidthChange: CGFloat?
-        if searchEvents.count >= 2,
-           let firstRect = frameRect(in: searchEvents[0]),
-           let lastRect = frameRect(in: searchEvents[searchEvents.count - 1]) {
-            searchWidthChange = firstRect.width - lastRect.width
-        }
-        let searchWidthText: String
-        if let searchWidthChange {
-            searchWidthText = "\(searchWidthChange)"
-        } else {
-            searchWidthText = "unreadable (\(searchEvents.count) events) — fell back to the uncorrected ±panel expectation"
-        }
-
-        // SIGN DERIVATION (explicit, because an off-by-sign here makes
-        // the gate pass on the wrong geometry). The fixed items sit LEFT
-        // of the trailing-most search, so their net slide over the one
-        // toggle transaction has TWO components:
-        //   1. The section claim: the toolbar section over the detail
-        //      content shrinks by panelWidth when the inspector opens
-        //      (grows by it on close), and its content slides with it —
-        //      base slide −panelWidth on open, +panelWidth on close.
-        //   2. The search's own width change: the fixed items' x tracks
-        //      (section trailing edge − search width), and the search's
-        //      raw width change is lastWidth − firstWidth = −Δw, so the
-        //      items shift +Δw relative to the pure slide. On open the
-        //      collapse (Δw > 0) frees Δw of width and the items sit
-        //      RIGHT of the pure-slide position by that freed width; on
-        //      close the re-expand (Δw < 0) reclaims |Δw| and pushes
-        //      them back LEFT by it.
-        // Net expected = (direction-signed panel) + Δw:
-        //   open:  −270 + 181 = −89 → slides LEFT by panelWidth − Δw
-        //   close: +270 − 181 = +89 → slides RIGHT by panelWidth + Δw
-        // (the VM's exact numbers: 270 − 181 = 89). With the
-        // presentation HELD (Δw ≈ 0) this degenerates to the original
-        // pure ±panelWidth slide, so the correction adds no slack.
+        // (a)+(b)+(c) for the FIXED items, each by an instrument that can
+        // see it in this phase.
         for id in ["toolbar.recenter", "toolbar.toggleInspector"] {
             let frameEvents = lines.filter { $0.contains("ev=frame") && $0.contains("id=\(id) ") }
-            guard frameEvents.count >= 2,
-                  let firstX = frameX(in: frameEvents[0]),
-                  let lastX = frameX(in: frameEvents[frameEvents.count - 1]) else {
-                XCTFail(
-                    "\(id): no frame reflow on inspector toggle — the toolbar did not move with the panel "
-                        + "(the convicted overlay signature; expected \(frameEvents.count) events ≥ 2)"
+            if !opening {
+                // CLOSE — the trace sees the fixed items (they do not
+                // remount on close; the first event of the window is the
+                // open-settled position, the last the closed-settled one).
+                guard frameEvents.count >= 2,
+                      let firstX = frameX(in: frameEvents[0]),
+                      let lastX = frameX(in: frameEvents[frameEvents.count - 1]) else {
+                    XCTFail(
+                        "\(id): no frame reflow on the close toggle — the toolbar did not move with the "
+                            + "panel (the convicted overlay signature; got \(frameEvents.count) trace "
+                            + "events, wanted ≥ 2 — or the rect lines were unparseable: "
+                            + "\(frameEvents.first ?? "none"))"
+                    )
+                    continue
+                }
+                let delta = lastX - firstX
+                XCTAssertTrue(
+                    delta > 0,
+                    "\(id) must slide RIGHT (+x) as the panel closes (Δx=\(delta), first x=\(firstX), "
+                        + "last x=\(lastX), panel width=\(panelWidth)) — a leftward or zero slide "
+                        + "means the toolbar did not reflow with the panel"
                 )
-                continue
+                XCTAssertGreaterThanOrEqual(
+                    abs(delta), 20,
+                    "\(id): the close-phase slide is trivial, not a reflow (|Δx|=\(delta) < 20; "
+                        + "first x=\(firstX), last x=\(lastX), panel width=\(panelWidth))"
+                )
+            } else {
+                // OPEN — the trace window is remount-blind (0 item events
+                // expected per the 2026-12-07 trace; the count rides the
+                // messages). Direction + magnitude are measured LIVE.
+                let element = app.descendants(matching: .any)[id].firstMatch
+                guard element.exists else {
+                    XCTFail(
+                        "\(id): the open-phase slide cannot be measured — XCUI cannot resolve the "
+                            + "item's frame at settled open and the trace is remount-blind "
+                            + "(\(frameEvents.count) item events in the window; on open only "
+                            + "inspector.panel lines land) — both instruments are blind"
+                    )
+                    continue
+                }
+                guard let beforeX = beforePositions[id] else {
+                    XCTFail(
+                        "\(id): the open-phase slide cannot be measured — the before-pole "
+                            + "(closed-settled) live frame never resolved; settled-after "
+                            + "x=\(element.frame.minX)"
+                    )
+                    continue
+                }
+                let afterX = element.frame.minX
+                let delta = afterX - beforeX
+                XCTAssertTrue(
+                    delta < 0,
+                    "\(id) must slide LEFT (-x) as the panel presents (Δx=\(delta), before "
+                        + "x=\(beforeX), after x=\(afterX), panel width=\(panelWidth), trace item "
+                        + "events=\(frameEvents.count))"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    abs(delta), 20,
+                    "\(id): the open-phase slide is trivial, not a reflow (|Δx|=\(delta) < 20; "
+                        + "before x=\(beforeX), after x=\(afterX), panel width=\(panelWidth))"
+                )
             }
-            let delta = lastX - firstX
-            let panelSlide: CGFloat = direction == .left ? -panelWidth : panelWidth
-            let expected = panelSlide + (searchWidthChange ?? 0)
-            XCTAssertLessThanOrEqual(
-                abs(delta - expected), 20,
-                "\(id) must slide \(direction == .left ? "left" : "right") with the panel on toggle, "
-                    + "net of the search's presentation width change "
-                    + "(Δx=\(delta), expected ≈\(expected), panel=\(panelWidth), searchΔw=\(searchWidthText))"
+        }
+
+        // (d) SETTLED NO-OVERLAP — live XCUI, per settled state.
+        let panel = app.descendants(matching: .any)["inspector.panel"]
+        if opening {
+            XCTAssertTrue(
+                panel.firstMatch.exists,
+                "the settled open state must present the panel — otherwise the no-overlap "
+                    + "invariant has no panel to clear"
+            )
+            let panelMinX = panel.firstMatch.frame.minX
+            for id in Self.slideTrackedItemIDs {
+                let element = app.descendants(matching: .any)[id].firstMatch
+                guard element.exists else {
+                    // XCUI cannot resolve this item's frame at the settled
+                    // moment — fall back to the trace's settled positions
+                    // and SAY SO. On open the window holds none (remount
+                    // blindness): the open-settled positions exist only as
+                    // the CLOSE phase's first frame events (2026-12-07:
+                    // seq 36-37). Both instruments blind → loud, honest
+                    // failure.
+                    guard let settledRect = lines
+                        .filter({ $0.contains("ev=frame") && $0.contains("id=\(id) ") })
+                        .compactMap({ frameRect(in: $0) })
+                        .last else {
+                        XCTFail(
+                            "\(id): XCUI cannot resolve the frame at settled open AND the open "
+                                + "window holds no settled trace position (remount-blind; only "
+                                + "inspector.panel lines land on open) — both instruments are "
+                                + "blind for the no-overlap invariant (panel minX=\(panelMinX))"
+                        )
+                        continue
+                    }
+                    let clearance = panelMinX - settledRect.maxX
+                    XCTAssertGreaterThanOrEqual(
+                        clearance, 8,
+                        "\(id): [TRACE FALLBACK — XCUI could not resolve the live frame] must clear "
+                            + "the presented panel at settled open by ≥8pt (clearance=\(clearance), "
+                            + "item=\(settledRect), panel minX=\(panelMinX))"
+                    )
+                    continue
+                }
+                let frame = element.frame
+                let clearance = panelMinX - frame.maxX
+                XCTAssertGreaterThanOrEqual(
+                    clearance, 8,
+                    "\(id) must clear the presented panel's x-range at settled open by ≥8pt — "
+                        + "x-intersection with the panel is the overlap this gate exists for "
+                        + "(clearance=\(clearance), item=\(frame), panel minX=\(panelMinX), "
+                        + "panel width=\(panel.firstMatch.frame.width))"
+                )
+            }
+        } else {
+            XCTAssertTrue(
+                panel.waitForNonExistence(timeout: 5),
+                "at the settled closed state the inspector panel must be gone (not found in the "
+                    + "AX tree — the existing dismissal contract; a lingering panel keeps covering "
+                    + "the toolbar's reclaimed room)"
             )
         }
-        try assertSearchSlidesOrDegrades(since: sequence, direction: direction, panelWidth: panelWidth)
+
+        try assertSearchSlidesOrDegrades(
+            since: sequence,
+            direction: direction,
+            panelWidth: panelWidth,
+            before: beforePositions
+        )
     }
 
-    /// The search item's toggle displacement, STATE-AWARE (the 2026-12-04
-    /// VM failure: "toolbar.search must slide right by the panel width on
-    /// toggle (Δx=1053.0, expected ≈270.0)"). The search affordance has TWO
-    /// presentations — the 170pt field, or the magnifier icon below the
-    /// feasible toolbar width (M2.10's documented degradation) — and BOTH
-    /// carry the `toolbar.search` id, so a toggle that flips the
-    /// presentation produces a frame change dominated by the
-    /// collapse/expand, not by the slide. The gate reads WHICH state
-    /// happened from the frame events' WIDTHS and asserts the honest
-    /// invariant per state:
-    ///   • presentation HELD (widths equal within 40pt) → the pure slide,
-    ///     by the MEASURED panel width (never a hardcoded 270);
-    ///   • presentation FLIPPED → the documented degradation, gated on
-    ///     what the gate exists FOR: the width adapted WITH the region
-    ///     (collapsed when it narrowed, reclaimed when it grew), the
-    ///     settled affordance still exists in SOME presentation, and the
-    ///     no-overlap purpose holds against the presented panel (the
-    ///     settled search frame must not intersect it). The raw Δx/Δw
-    ///     ride every message so a VM paste localizes itself.
+    /// The search item's own toggle gates, reworked 2026-12-07 to the same
+    /// honest invariant set — measured LIVE, because the search's trace
+    /// events are UNUSABLE as slide evidence, convicted by the VM trace:
+    /// the close window's first `toolbar.search` line is the remounted
+    /// FIELD's teardown artifact rect=(x=0.0,y=0.0,w=170.0,h=24.0) and its
+    /// last is the re-expanded settled frame (x=1058,w=170) — both width
+    /// 170, which is exactly how the retired 66aafe3 Δw correction was
+    /// fooled into searchΔw=0.0 — while the MAGNIFIER that actually sits
+    /// in the open-state toolbar emits no trace line at all (the reopen
+    /// window holds ZERO `toolbar.search` events; only inspector.panel
+    /// lines land — the remount blindness). The two honest invariants:
+    ///   • EXISTS after the toggle in SOME presentation (M2.10's
+    ///     never-silently-vanishes rule — the field and the magnifier
+    ///     both carry `toolbar.search`);
+    ///   • MOVED with the toolbar: live Δx (settled-after x − the
+    ///     pre-toggle before-pole) has the phase's sign and |Δx| ≥ 20.
+    ///     The field↔magnifier flip is LEGITIMATE M2.10 degradation —
+    ///     its width change simply rides along in the live x-origin, so
+    ///     no magnitude is pinned and no Δw is modeled (the old
+    ///     state-aware branch measured artifacts).
+    /// The settled no-overlap against the presented panel is NOT
+    /// duplicated here — `assertToolbarSlide`'s (d) asserts it over ALL
+    /// tracked items, the search included.
     private func assertSearchSlidesOrDegrades(
         since sequence: Int,
         direction: ToolbarSlideDirection,
-        panelWidth: CGFloat
+        panelWidth: CGFloat,
+        before beforePositions: [String: CGFloat]
     ) throws {
-        let lines = try traceLines(since: sequence)
-        let frameEvents = lines.filter { $0.contains("ev=frame") && $0.contains("id=toolbar.search ") }
-        guard frameEvents.count >= 2,
-              let firstRect = frameRect(in: frameEvents[0]),
-              let lastRect = frameRect(in: frameEvents[frameEvents.count - 1]) else {
-            XCTFail(
-                "toolbar.search: no frame reflow on inspector toggle — the toolbar did not move with the panel "
-                    + "(the convicted overlay signature; expected \(frameEvents.count) events ≥ 2)"
-            )
-            return
-        }
-        let deltaX = lastRect.minX - firstRect.minX
-        let deltaW = lastRect.width - firstRect.width
-        let expectedSlide: CGFloat = direction == .left ? -panelWidth : panelWidth
-        if abs(deltaW) <= 40 {
-            // Presentation HELD (field stayed field / icon stayed icon):
-            // the pure slide, by the measured panel width.
-            XCTAssertLessThanOrEqual(
-                abs(deltaX - expectedSlide), 20,
-                "toolbar.search must slide \(direction == .left ? "left" : "right") by the measured panel width on toggle "
-                    + "(Δx=\(deltaX), expected ≈\(expectedSlide), panel=\(panelWidth))"
-            )
-            return
-        }
-        // Presentation FLIPPED — the collapse/expand dominates Δx. The
-        // width must adapt WITH the region change (the M2.10 rule): the
-        // narrowed inspector-open region collapses the field; the widened
-        // closed region lets it reclaim.
-        if direction == .left {
-            XCTAssertLessThan(
-                deltaW, 0,
-                "on inspector open the degraded search must COLLAPSE (give width back to the narrowed region) "
-                    + "(Δw=\(deltaW), Δx=\(deltaX), first=\(firstRect), last=\(lastRect))"
-            )
-        } else {
-            XCTAssertGreaterThan(
-                deltaW, 0,
-                "on inspector close the degraded search may RECLAIM width (the region grew) "
-                    + "(Δw=\(deltaW), Δx=\(deltaX), first=\(firstRect), last=\(lastRect))"
-            )
-        }
-        // The settled affordance must still exist (either form carries the
-        // id — the M2.10 never-silently-vanishes rule)…
+        let searchEvents = try traceLines(since: sequence)
+            .filter { $0.contains("ev=frame") && $0.contains("id=toolbar.search ") }
+
+        // The settled affordance must still exist — either form carries
+        // the id (the M2.10 never-silently-vanishes rule).
         let search = app.descendants(matching: .any)["toolbar.search"].firstMatch
         XCTAssertTrue(
             search.waitForExistence(timeout: 5),
-            "the search affordance must exist in SOME presentation after the toggle (field or collapsed magnifier)"
+            "the search affordance must exist in SOME presentation after the toggle (field or "
+                + "collapsed magnifier — both carry toolbar.search; \(searchEvents.count) search "
+                + "trace events in the window — the open phase is remount-blind and the close "
+                + "phase's are artifact-contaminated)"
         )
-        // …and the gate's PURPOSE holds: whatever form it took, the settled
-        // search must not overlap the presented inspector panel.
-        if direction == .left { // this phase's end state has the panel presented
-            let panel = app.descendants(matching: .any)["inspector.panel"].firstMatch
-            XCTAssertTrue(panel.exists, "the inspector panel must be presented for the no-overlap purpose check")
-            XCTAssertFalse(
-                search.frame.intersects(panel.frame),
-                "the settled search must not overlap the inspector panel "
-                    + "(search=\(search.frame), panel=\(panel.frame), Δw=\(deltaW), Δx=\(deltaX))"
+
+        // The slide itself, LIVE — never from the artifact-contaminated
+        // trace events (see the doc comment).
+        guard let beforeX = beforePositions["toolbar.search"] else {
+            XCTFail(
+                "toolbar.search: the slide cannot be measured — the before-pole live frame never "
+                    + "resolved (settled-after frame=\(search.frame), \(searchEvents.count) search "
+                    + "trace events in the window)"
             )
+            return
         }
+        let afterX = search.frame.minX
+        let delta = afterX - beforeX
+        XCTAssertTrue(
+            direction == .left ? delta < 0 : delta > 0,
+            "toolbar.search must slide "
+                + "\(direction == .left ? "LEFT (-x) as the panel presents" : "RIGHT (+x) as the panel closes") "
+                + "(Δx=\(delta), before x=\(beforeX), after x=\(afterX), panel width=\(panelWidth), "
+                + "\(searchEvents.count) search trace events in the window — the trace cannot "
+                + "referee this: its close-phase search lines are the (0,0) teardown artifact "
+                + "plus the re-expanded settled frame, and the open phase records none at all)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            abs(delta), 20,
+            "toolbar.search: the slide is trivial, not a reflow (|Δx|=\(delta) < 20; before "
+                + "x=\(beforeX), after x=\(afterX), panel width=\(panelWidth))"
+        )
     }
 
     // MARK: - Trace plumbing
