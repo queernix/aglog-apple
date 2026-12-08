@@ -1,12 +1,12 @@
 # Vendored contract — aglog Desktop API spec + conformance fixtures
 
-**Source of truth:** the [`aglog` core repository](https://github.com/queernix/aglog)
+**Source of truth:** the [`aglog` core repository](https://github.com/upenn/aglog) (canonical; PRs land there)
 (AGPL-3.0; wire contract + fixtures are copied, not linked — GPL-3.0 client repo, no build-time
 dependence on the core repo).
 
 | Item | Value |
 |---|---|
-| Pinned commit | `aglog` @ **f5ef998** (`f5ef99866f61a1dabdc6a0621fac7b8b4ecccdde`) |
+| Pinned commit | `aglog` @ **6b64f18** (`6b64f1861aef371a0836beb8230a567e1563bfa2`) |
 | Vendored from | `aglog:spec/desktop-app.md`, `aglog:spec/fixtures/v1/` (copied verbatim 2026-12-08) |
 | Fixture count | 16 (15 JSON + 1 markdown golden) |
 | Protection upstream | the core repo's fixture drift tripwire fails its suite if server responses drift from these bytes |
