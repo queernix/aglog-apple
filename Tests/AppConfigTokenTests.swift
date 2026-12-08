@@ -180,6 +180,10 @@ struct AppConfigTokenTests {
             try Fixtures.decode(ReviewReport.self, from: "review.json")
         }
 
+        func fetchKnowledge(project: String?, concept: String?, actor: String?, days: Int?, q: String?, ref: String?) async throws -> [KnowledgeEntry] {
+            try Fixtures.decode([KnowledgeEntry].self, from: "knowledge.json")
+        }
+
         func cluster(k: Int?) async throws -> ClusterResponse {
             try Fixtures.decode(ClusterResponse.self, from: "cluster.json")
         }

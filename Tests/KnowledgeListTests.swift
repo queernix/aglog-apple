@@ -36,6 +36,11 @@ struct KnowledgeListTests {
         // discovered_in provenance (drives the timeline session link).
         #expect(k2.discoveredIn == "Activity/a2")
         #expect(k1.discoveredIn == "Activity/a1")
+
+        // Per-project timeline entries carry no All-Projects derived context
+        // (additive decode: absent keys stay nil, never a failure).
+        #expect(entries.allSatisfy { $0.project == nil })
+        #expect(entries.allSatisfy { $0.actors == nil })
     }
 
     @Test func searchMatchesStatementDetailAndAboutChips() {

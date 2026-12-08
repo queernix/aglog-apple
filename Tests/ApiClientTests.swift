@@ -173,6 +173,50 @@ struct ApiClientTests {
         #expect(omittedComponents.queryItems?.contains { $0.name == "limit" } != true)
     }
 
+    // MARK: - FR-11 All-Projects knowledge (GET /knowledge)
+
+    @Test func knowledgeRequestMapsEveryFilterToOneQueryParameter() async throws {
+        var decoded: [KnowledgeEntry] = []
+        let fixture = try Fixtures.data("knowledge.json")
+        let request = try await Self.captureRequest(response: (200, fixture)) { client in
+            decoded = try await client.fetchKnowledge(
+                project: "Project/xdmod",
+                concept: "Concept/sacct",
+                actor: "Actor/hermes",
+                days: 7,
+                q: "wall-clock",
+                ref: "commit123"
+            )
+        }
+        #expect(request.url?.path == "/api/v1/knowledge")
+        let url = try #require(request.url)
+        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        let query = components.queryItems ?? []
+        #expect(query.contains(URLQueryItem(name: "project", value: "Project/xdmod")))
+        #expect(query.contains(URLQueryItem(name: "concept", value: "Concept/sacct")))
+        #expect(query.contains(URLQueryItem(name: "actor", value: "Actor/hermes")))
+        #expect(query.contains(URLQueryItem(name: "days", value: "7")))
+        #expect(query.contains(URLQueryItem(name: "q", value: "wall-clock")))
+        #expect(query.contains(URLQueryItem(name: "ref", value: "commit123")))
+        // The response is the complete raw documents + derived context.
+        #expect(decoded.map(\.id) == ["Knowledge/k2", "Knowledge/k1"])
+        #expect(decoded[0].project == "Project/xdmod")
+        #expect(decoded[0].actors == ["Actor/hermes"])
+    }
+
+    @Test func knowledgeRequestOmitsNilAndEmptyParameters() async throws {
+        let request = try await Self.captureRequest(
+            response: (200, Data("[]".utf8))
+        ) { client in
+            _ = try await client.fetchKnowledge(
+                project: nil, concept: nil, actor: nil, days: nil, q: "", ref: ""
+            )
+        }
+        let url = try #require(request.url)
+        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(components.queryItems?.isEmpty ?? true)
+    }
+
     // MARK: - Harness
 
     final class StubURLProtocol: URLProtocol {

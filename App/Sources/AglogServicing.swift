@@ -33,6 +33,23 @@ public protocol AglogServicing: Sendable {
     /// (the only ordering guarantee). `ref` pins the read (nil/empty = head).
     func projects(ref: String?) async throws -> [ProjectSummary]
 
+    /// `GET /api/v1/knowledge?project=<Project/...>&concept=<Concept/...>&actor=<Actor/...>&days=N&q=<text>&ref=<commit-id>`
+    /// — the All-Projects knowledge read (spec §3.2 / FR-11). Every parameter
+    /// is optional; all filters are pushed into one server-side WOQL query.
+    /// The response is the complete raw Knowledge documents plus derived
+    /// `project` / `actors` context, newest-first (`at` desc, `@id` asc
+    /// tiebreak). `q` is the NORMATIVE text filter — clients send it rather
+    /// than re-implementing statement/detail matching. `ref` pins the read
+    /// (nil/empty = head).
+    func fetchKnowledge(
+        project: String?,
+        concept: String?,
+        actor: String?,
+        days: Int?,
+        q: String?,
+        ref: String?
+    ) async throws -> [KnowledgeEntry]
+
     /// `GET /api/v1/timeline?project=<Project/...>&days=N&ref=<commit-id>` —
     /// structured workstream data. `ref` pins the read (nil/empty = head).
     func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline

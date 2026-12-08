@@ -65,6 +65,10 @@ struct BannerCopyTests {
             func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline { throw URLError(.cannotConnectToHost) }
             func workstream(project: String, days: Int?, ref: String?) async throws -> Data { throw URLError(.cannotConnectToHost) }
             func review(days: Int?, ref: String?) async throws -> ReviewReport { throw URLError(.cannotConnectToHost) }
+            func fetchKnowledge(project: String?, concept: String?, actor: String?, days: Int?, q: String?, ref: String?) async throws -> [KnowledgeEntry] {
+                throw URLError(.cannotConnectToHost)
+            }
+
             func cluster(k: Int?) async throws -> ClusterResponse { throw URLError(.cannotConnectToHost) }
             func link(_ request: LinkRequest) async throws -> LinkResponse { throw URLError(.cannotConnectToHost) }
         }

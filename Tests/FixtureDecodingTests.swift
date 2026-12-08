@@ -146,6 +146,20 @@ struct FixtureDecodingTests {
         #expect(timeline.knowledge[1].about == ["Concept/sacct"])
     }
 
+    @Test func knowledgeFixtureDecodesAllProjectsDerivedContext() throws {
+        let entries = try Fixtures.decode([KnowledgeEntry].self, from: "knowledge.json")
+        // Newest-first (at desc; @id asc tiebreak) — the server's normative order.
+        #expect(entries.map(\.id) == ["Knowledge/k2", "Knowledge/k1"])
+        let k2 = entries[0]
+        #expect(k2.statement == "sacct Elapsed counts wall-clock seconds")
+        #expect(k2.project == "Project/xdmod")
+        #expect(k2.actors == ["Actor/hermes"])
+        #expect(k2.about == ["Concept/sacct"])
+        #expect(k2.supersedes == "Knowledge/k1")
+        #expect(entries[1].project == "Project/xdmod")
+        #expect(entries[1].actors == ["Actor/hermes"])
+    }
+
     @Test func reviewFixtureDecodesCountsAndAllFindings() throws {
         let review = try Fixtures.decode(ReviewReport.self, from: "review.json")
         #expect(review.generatedAt == "2026-11-30T12:00:00Z")

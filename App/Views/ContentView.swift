@@ -243,6 +243,12 @@ struct ContentView: View {
                 if libraryModel.hasSelectedProject {
                     await libraryModel.loadTimeline(preservingPhase: true)
                 }
+                // FR-11: a pin change re-reads the All-Projects corpus too
+                // (even when another destination is active), so returning to
+                // Knowledge never shows the previous revision's set.
+                if libraryModel.knowledgeScope == .allProjects, destination != .knowledge {
+                    await libraryModel.loadAllKnowledge(preservingPhase: true)
+                }
                 await inspectorModel.refreshStack()
             }
         }
@@ -261,7 +267,19 @@ struct ContentView: View {
             await graphModel.refreshInPlace(source: source)
             if case .failed = graphModel.phase { return false }
             return true
-        case .timeline, .knowledge:
+        case .timeline:
+            guard libraryModel.hasSelectedProject else { return true }
+            await libraryModel.loadTimeline(preservingPhase: true)
+            if case .failed = libraryModel.timelinePhase { return false }
+            return true
+        case .knowledge:
+            if libraryModel.knowledgeScope == .allProjects {
+                // FR-20: no needs-project state — the corpus refresh is
+                // meaningful with no selected project.
+                await libraryModel.loadAllKnowledge(preservingPhase: true)
+                if case .failed = libraryModel.allKnowledgePhase { return false }
+                return true
+            }
             guard libraryModel.hasSelectedProject else { return true }
             await libraryModel.loadTimeline(preservingPhase: true)
             if case .failed = libraryModel.timelinePhase { return false }
@@ -841,18 +859,27 @@ struct ContentView: View {
             TimelineView()
         case .knowledge:
             KnowledgeView(
-                onRevealInTimeline: { activityID in
-                    // The discovered-in link: reveal the session in the
-                    // timeline (the model's request drives the table
-                    // selection), then switch the destination.
-                    libraryModel.reveal(activityID: activityID)
-                    destination = .timeline
+                onRevealInTimeline: { activityID, projectID in
+                    if libraryModel.knowledgeScope == .allProjects {
+                        // Cross-project jump: the derived project is the
+                        // honest destination. Empty derived project = no
+                        // jump (the row hides the affordance); never fall
+                        // back to whatever project happens to be selected.
+                        guard let projectID, !projectID.isEmpty else { return }
+                        Task {
+                            await libraryModel.reveal(activityID: activityID, projectID: projectID)
+                            destination = .timeline
+                        }
+                    } else {
+                        libraryModel.reveal(activityID: activityID)
+                        destination = .timeline
+                    }
                 },
-                onShowInGraph: { id in
-                    // Chip escalation: select the node, present the study
-                    // surface (the established inspect path), switch over.
-                    graphModel.inspect(id)
+                onShowInGraph: { id, projectID in
+                    // FR-11 anchored reveal: switch first, then resolve the
+                    // scope/load/select/recenter/open-inspector path.
                     destination = .graph
+                    Task { await graphModel.reveal(id: id, projectID: projectID) }
                 }
             )
         case .review:
@@ -908,6 +935,7 @@ private struct UnreachablePreviewService: AglogServicing {
     func rawDocument(id: String, ref: String?) async throws -> Data { throw URLError(.cannotConnectToHost) }
     func projects(ref: String?) async throws -> [ProjectSummary] { throw URLError(.cannotConnectToHost) }
     func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline { throw URLError(.cannotConnectToHost) }
+    func fetchKnowledge(project: String?, concept: String?, actor: String?, days: Int?, q: String?, ref: String?) async throws -> [KnowledgeEntry] { throw URLError(.cannotConnectToHost) }
     func workstream(project: String, days: Int?, ref: String?) async throws -> Data { throw URLError(.cannotConnectToHost) }
     func review(days: Int?, ref: String?) async throws -> ReviewReport { throw URLError(.cannotConnectToHost) }
     func revisions(limit: Int?) async throws -> [RevisionInfo] { throw URLError(.cannotConnectToHost) }

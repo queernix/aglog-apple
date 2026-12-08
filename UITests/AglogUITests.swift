@@ -2521,4 +2521,113 @@ final class AglogUITests: XCTestCase {
         guard numbers.count >= 4 else { return nil }
         return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
     }
+
+    // MARK: - FR-11 All-Projects knowledge (server filters + anchored graph)
+
+    /// All-Projects scope shows the server-wide corpus with derived project
+    /// context, a native text filter culls it through the backend `q`
+    /// parameter, and a result's Show in Graph lands in the Graph destination
+    /// ANCHORED on that node (select + recenter + inspector).
+    func testAllProjectsKnowledgeFiltersAndAnchoredGraphReveal() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+
+        // Knowledge destination.
+        let knowledgeRow = app.descendants(matching: .any)["sidebar.destination.knowledge"]
+        XCTAssertTrue(knowledgeRow.waitForExistence(timeout: 10))
+        knowledgeRow.press(forDuration: 0.3)
+        XCTAssertTrue(
+            app.descendants(matching: .any)["knowledge.view"].waitForExistence(timeout: 10),
+            "the knowledge view must mount"
+        )
+
+        // Native scope switch: All Projects (FR-20: no project needed).
+        let scope = app.segmentedControls["knowledge.scope"]
+        if scope.waitForExistence(timeout: 5) {
+            scope.buttons["All Projects"].click()
+        } else {
+            // Accessibility can expose the picker as a generic group.
+            let fallback = app.descendants(matching: .any)["knowledge.scope"]
+            XCTAssertTrue(fallback.waitForExistence(timeout: 5), "the scope switch must exist")
+            fallback.buttons["All Projects"].click()
+        }
+
+        let list = app.descendants(matching: .any)["knowledge.list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 20), "the All-Projects corpus must render")
+
+        // Multiple projects are visible in one server-wide list.
+        let projectLabels = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH 'knowledge.entry.project.'")
+        )
+        XCTAssertGreaterThanOrEqual(
+            projectLabels.count, 2,
+            "All-Projects must show knowledge from more than one project (got \(projectLabels.count))"
+        )
+        let statementRows = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH 'knowledge.entry.statement.'")
+        )
+        let unfilteredCount = statementRows.count
+        XCTAssertGreaterThan(unfilteredCount, 1)
+
+        // Native text filter → backend q → the list culls to the match set.
+        let search = app.textFields["toolbar.knowledgeSearch"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5), "the q search field must exist")
+        search.click()
+        search.typeText("POSIX")
+        let matchCount = app.descendants(matching: .any)["knowledge.all.matchCount"]
+        XCTAssertTrue(
+            matchCount.waitForExistence(timeout: 10),
+            "a server-filtered result set shows its match count"
+        )
+        XCTAssertLessThan(
+            statementRows.count, unfilteredCount,
+            "q must cull the corpus (before=\(unfilteredCount), after=\(statementRows.count))"
+        )
+
+        // About-chip popover → Show in Graph (the concept is a global node,
+        // so the reveal starts in All Projects and must land on that node).
+        let traceMark = currentTraceSequence()
+        let chip = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'knowledge.concept.'")
+        ).firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5), "the filtered result must expose its about chips")
+        let chipIdentifier = chip.identifier
+        let conceptID = String(chipIdentifier.dropFirst("knowledge.concept.".count))
+        chip.click()
+
+        let showInGraph = app.buttons["knowledge.popover.showInGraph"]
+        XCTAssertTrue(showInGraph.waitForExistence(timeout: 10), "the chip popover must offer Show in Graph")
+        showInGraph.click()
+
+        let canvas = app.descendants(matching: .any)["graph.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 20), "Show in Graph switches to the Graph destination")
+
+        // Anchored-reveal evidence: the graph resolved the requested node and
+        // actually recentered (the old inspect path only selected).
+        var revealLine: String?
+        var recentered = false
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            let lines = (try? traceLines(since: traceMark)) ?? []
+            if revealLine == nil {
+                revealLine = lines.last {
+                    $0.contains("ev=knowledge_reveal")
+                        && $0.contains("id=\(conceptID)")
+                        && $0.contains("found=1")
+                }
+            }
+            if lines.contains(where: {
+                $0.contains("ev=viewport") && $0.contains("src=recenter")
+            }) {
+                recentered = true
+            }
+            if revealLine != nil, recentered { break }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        let reveal = try XCTUnwrap(revealLine, "the graph must resolve and select the requested node")
+        XCTAssertTrue(reveal.contains("resolved_project=all"))
+        XCTAssertTrue(recentered, "the reveal must recenter the viewport on the node")
+    }
 }

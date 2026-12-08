@@ -360,6 +360,7 @@ private struct InvalidBaseURLClient: AglogServicing {
     func rawDocument(id: String, ref: String?) async throws -> Data { throw URLError(.badURL) }
     func projects(ref: String?) async throws -> [ProjectSummary] { throw URLError(.badURL) }
     func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline { throw URLError(.badURL) }
+    func fetchKnowledge(project: String?, concept: String?, actor: String?, days: Int?, q: String?, ref: String?) async throws -> [KnowledgeEntry] { throw URLError(.badURL) }
     func workstream(project: String, days: Int?, ref: String?) async throws -> Data { throw URLError(.badURL) }
     func review(days: Int?, ref: String?) async throws -> ReviewReport { throw URLError(.badURL) }
     func revisions(limit: Int?) async throws -> [RevisionInfo] { throw URLError(.badURL) }

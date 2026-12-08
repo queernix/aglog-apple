@@ -97,6 +97,20 @@ struct PreviewFixtureService: AglogServicing {
         timeline
     }
 
+    func fetchKnowledge(project: String?, concept: String?, actor: String?, days: Int?, q: String?, ref: String?) async throws -> [KnowledgeEntry] {
+        // Preview corpus: derive context from the fixture timeline so the
+        // All-Projects scope renders project/actor chips without a server.
+        timeline.knowledge.map { document in
+            let activity = timeline.activities.first { $0.id == document.discoveredIn }
+            let session = timeline.sessions.first { $0.id == activity?.session }
+            return KnowledgeEntry(
+                document: document,
+                project: session?.project,
+                actors: activity?.actors
+            )
+        }
+    }
+
     func workstream(project: String, days: Int?, ref: String?) async throws -> Data {
         Data("# Workstream: xdmod\n".utf8)
     }

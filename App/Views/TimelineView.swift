@@ -53,13 +53,26 @@ struct TimelineView: View {
             if model.selectedProjectID != nil, model.timeline == nil {
                 await model.loadTimeline()
             }
+            // Cross-project reveal (FR-11): the destination may be mounted
+            // AFTER `LibraryModel.reveal` fired, so apply the current request
+            // here as well as in `.onChange` below.
+            applyRevealRequest(model.revealRequest)
         }
         .onChange(of: model.revealRequest) { _, request in
-            guard let request else { return }
-            // Reveal = select the discovered-in activity's row (its section
-            // and position follow; the selection is the visible highlight).
-            selectedRowIDs = [request.activityID]
+            applyRevealRequest(request)
         }
+    }
+
+    /// Reveal = select the discovered-in activity's row (its section and
+    /// position follow; the selection is the visible highlight). Requests
+    /// carry the project they belong to; a stale request for a different
+    /// project is ignored rather than selecting a look-alike row.
+    private func applyRevealRequest(_ request: LibraryModel.RevealRequest?) {
+        guard let request else { return }
+        if let projectID = request.projectID, projectID != model.selectedProjectID {
+            return
+        }
+        selectedRowIDs = [request.activityID]
     }
 
     // MARK: - State matrix

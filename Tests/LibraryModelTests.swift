@@ -17,14 +17,24 @@ struct LibraryModelTests {
         struct TimelineCall { let project: String; let days: Int? }
         struct WorkstreamCall { let project: String; let days: Int? }
         struct GraphCall { let days: Int?; let project: String? }
+        struct KnowledgeCall {
+            let project: String?
+            let concept: String?
+            let actor: String?
+            let days: Int?
+            let q: String?
+            let ref: String?
+        }
 
         var timelineCalls: [TimelineCall] = []
         var workstreamCalls: [WorkstreamCall] = []
         var graphCalls: [GraphCall] = []
+        var knowledgeCalls: [KnowledgeCall] = []
         /// When set, the next timeline/workstream call throws this instead.
         var nextTimelineError: Error?
         var nextWorkstreamError: Error?
         var nextProjectsError: Error?
+        var knowledgeResult: Result<[KnowledgeEntry], Error>?
 
         func meta() async throws -> Meta {
             try Fixtures.decode(Meta.self, from: "meta.json")
@@ -72,6 +82,17 @@ struct LibraryModelTests {
 
         func review(days: Int?, ref: String?) async throws -> ReviewReport {
             try Fixtures.decode(ReviewReport.self, from: "review.json")
+        }
+
+        func fetchKnowledge(project: String?, concept: String?, actor: String?, days: Int?, q: String?, ref: String?) async throws -> [KnowledgeEntry] {
+            knowledgeCalls.append(KnowledgeCall(
+                project: project, concept: concept, actor: actor,
+                days: days, q: q, ref: ref
+            ))
+            if let knowledgeResult {
+                return try knowledgeResult.get()
+            }
+            return try Fixtures.decode([KnowledgeEntry].self, from: "knowledge.json")
         }
 
         func cluster(k: Int?) async throws -> ClusterResponse {
@@ -139,6 +160,10 @@ struct LibraryModelTests {
             func review(days: Int?, ref: String?) async throws -> ReviewReport {
                 try Fixtures.decode(ReviewReport.self, from: "review.json")
             }
+            func fetchKnowledge(project: String?, concept: String?, actor: String?, days: Int?, q: String?, ref: String?) async throws -> [KnowledgeEntry] {
+                try Fixtures.decode([KnowledgeEntry].self, from: "knowledge.json")
+            }
+
             func cluster(k: Int?) async throws -> ClusterResponse {
                 try Fixtures.decode(ClusterResponse.self, from: "cluster.json")
             }
@@ -222,6 +247,10 @@ struct LibraryModelTests {
             func review(days: Int?, ref: String?) async throws -> ReviewReport {
                 try Fixtures.decode(ReviewReport.self, from: "review.json")
             }
+            func fetchKnowledge(project: String?, concept: String?, actor: String?, days: Int?, q: String?, ref: String?) async throws -> [KnowledgeEntry] {
+                try Fixtures.decode([KnowledgeEntry].self, from: "knowledge.json")
+            }
+
             func cluster(k: Int?) async throws -> ClusterResponse {
                 try Fixtures.decode(ClusterResponse.self, from: "cluster.json")
             }
@@ -267,6 +296,157 @@ struct LibraryModelTests {
         library.reveal(activityID: "Activity/a1")
         #expect(library.revealRequest?.epoch != first.epoch,
                 "re-revealing the same activity must re-fire the change signal")
+        #expect(library.revealRequest?.activityID == "Activity/a1")
+    }
+
+    // MARK: - FR-11 All-Projects knowledge (GET /knowledge)
+
+    @Test func allKnowledgeLoadsWithNoSelectedProjectAndMapsFiltersToQuery() async throws {
+        let service = RecordingService()
+        let library = LibraryModel(
+            service: { service },
+            defaultDays: 7,
+            knowledgeQueryDebounceMilliseconds: 0
+        )
+        await library.setKnowledgeScope(.allProjects)
+
+        // FR-20: no needs-project state — the corpus loads with no selection.
+        #expect(library.selectedProjectID == nil)
+        #expect(library.allKnowledgePhase == .populated)
+        #expect(library.allKnowledge.map(\.id) == ["Knowledge/k2", "Knowledge/k1"])
+        #expect(service.knowledgeCalls.count == 1)
+        #expect(service.knowledgeCalls[0].project == nil)
+        #expect(service.knowledgeCalls[0].concept == nil)
+        #expect(service.knowledgeCalls[0].actor == nil)
+        #expect(service.knowledgeCalls[0].days == 7, "the shared time window rides the query")
+        #expect(service.knowledgeCalls[0].q == nil)
+        #expect(service.knowledgeCalls[0].ref == nil)
+        #expect(service.timelineCalls.isEmpty,
+                "the All-Projects read never needs the per-project timeline")
+
+        // Each native filter maps one-to-one to a /knowledge parameter.
+        await library.setKnowledgeProject("Project/xdmod")
+        await library.setKnowledgeConcept("Concept/sacct")
+        await library.setKnowledgeActor("Actor/hermes")
+        await library.setKnowledgeQuery("wall-clock")
+        let call = try #require(service.knowledgeCalls.last)
+        #expect(service.knowledgeCalls.count == 5)
+        #expect(call.project == "Project/xdmod")
+        #expect(call.concept == "Concept/sacct")
+        #expect(call.actor == "Actor/hermes")
+        #expect(call.days == 7)
+        #expect(call.q == "wall-clock", "q is sent to the server, never re-filtered client-side")
+    }
+
+    @Test func allKnowledgeStateIsIndependentOfTheSelectedProject() async throws {
+        let service = RecordingService()
+        let library = makeLibrary(service)
+        await library.setKnowledgeScope(.allProjects)
+        let callsAfterScope = service.knowledgeCalls.count
+        let corpus = library.allKnowledge
+
+        // Dataset selection still drives the per-project timeline, but must
+        // NOT refetch the All-Projects corpus (FR-11 independence).
+        await library.selectProject("Project/xdmod")
+        #expect(library.selectedProjectID == "Project/xdmod")
+        #expect(service.knowledgeCalls.count == callsAfterScope)
+        #expect(library.allKnowledge == corpus)
+        #expect(library.allKnowledgePhase == .populated)
+
+        // The All-Projects project FILTER is a separate control.
+        await library.setKnowledgeProject("Project/xdmod")
+        #expect(service.knowledgeCalls.count == callsAfterScope + 1)
+    }
+
+    @Test func hideSupersededIsAClientSideToggleOverTheFetchedSet() async throws {
+        let service = RecordingService()
+        let library = makeLibrary(service)
+        await library.setKnowledgeScope(.allProjects)
+        #expect(library.visibleAllKnowledgeEntries.map(\.id) == ["Knowledge/k2", "Knowledge/k1"])
+        let calls = service.knowledgeCalls.count
+
+        // k2 supersedes k1: hiding the OBJECT of the supersedes edge leaves
+        // the chain head, with NO extra server round-trip.
+        library.setHideSuperseded(true)
+        #expect(library.visibleAllKnowledgeEntries.map(\.id) == ["Knowledge/k2"])
+        #expect(service.knowledgeCalls.count == calls)
+
+        library.setHideSuperseded(false)
+        #expect(library.visibleAllKnowledgeEntries.map(\.id) == ["Knowledge/k2", "Knowledge/k1"])
+    }
+
+    @Test func allKnowledgeEmptyStateDistinguishesEmptyCorpusFromNoMatches() async throws {
+        let service = RecordingService()
+        service.knowledgeResult = .success([])
+        let library = makeLibrary(service)
+        await library.setKnowledgeScope(.allProjects)
+        #expect(library.allKnowledgePhase == .empty)
+        #expect(library.hasActiveAllKnowledgeFilters == false,
+                "empty corpus is the first-run state, not no-matches")
+
+        await library.setKnowledgeProject("Project/xdmod")
+        #expect(library.allKnowledgePhase == .empty)
+        #expect(library.hasActiveAllKnowledgeFilters,
+                "the same empty response under a filter is the no-matches state")
+
+        await library.resetAllKnowledgeFilters()
+        #expect(library.knowledgeProject == nil)
+        #expect(library.hasActiveAllKnowledgeFilters == false)
+    }
+
+    @Test func allKnowledgeFailureSurfacesAndRetryRecovers() async throws {
+        let service = RecordingService()
+        service.knowledgeResult = .failure(AglogAPIError(
+            code: .serverError, message: "knowledge boom", httpStatusCode: 500
+        ))
+        let library = makeLibrary(service)
+        await library.setKnowledgeScope(.allProjects)
+        guard case .failed(let message) = library.allKnowledgePhase else {
+            Issue.record("expected .failed after a failed knowledge fetch")
+            return
+        }
+        #expect(message.contains("knowledge boom"))
+
+        service.knowledgeResult = nil // back to the fixture
+        await library.retryAllKnowledge()
+        #expect(library.allKnowledgePhase == .populated)
+    }
+
+    @Test func allKnowledgeCarriesTheCurrentRevisionPin() async throws {
+        let service = RecordingService()
+        var ref: String? = "commit-a"
+        let library = LibraryModel(
+            service: { service },
+            knowledgeQueryDebounceMilliseconds: 0,
+            revisionRef: { ref }
+        )
+        await library.setKnowledgeScope(.allProjects)
+        #expect(service.knowledgeCalls.last?.ref == "commit-a")
+
+        ref = "commit-b"
+        await library.loadAllKnowledge()
+        #expect(service.knowledgeCalls.last?.ref == "commit-b")
+    }
+
+    @Test func crossProjectRevealSelectsTheDerivedProjectBeforeRevealing() async throws {
+        let service = RecordingService()
+        let library = makeLibrary(service)
+        await library.loadProjects()
+        await library.selectProject("Project/xdmod")
+        let timelineCalls = service.timelineCalls.count
+
+        await library.reveal(activityID: "Activity/a1", projectID: "Project/other")
+        #expect(library.selectedProjectID == "Project/other")
+        #expect(service.timelineCalls.count == timelineCalls + 1)
+        #expect(service.timelineCalls.last?.project == "Project/other")
+        #expect(library.revealRequest?.activityID == "Activity/a1")
+        #expect(library.revealRequest?.projectID == "Project/other")
+
+        // Empty derived project: an honest no-op, never a silent jump into
+        // whichever project happens to be selected.
+        let callsBefore = service.timelineCalls.count
+        await library.reveal(activityID: "Activity/a2", projectID: "")
+        #expect(service.timelineCalls.count == callsBefore)
         #expect(library.revealRequest?.activityID == "Activity/a1")
     }
 

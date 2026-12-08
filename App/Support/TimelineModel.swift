@@ -213,10 +213,52 @@ enum ActivityHistogram {
 
 /// One knowledge entry for the list view — the raw document plus the display
 /// conveniences (newest-first ordering key, chip ids).
-struct KnowledgeEntry: Identifiable, Hashable, Sendable {
-    let document: AglogDocument
+public struct KnowledgeEntry: Identifiable, Hashable, Sendable, Decodable {
+    public let document: AglogDocument
 
-    var id: String { document.id }
+    /// FR-11 All-Projects derived context (spec §3.2 `GET /knowledge`): the
+    /// `discovered_in` → Activity → `session` → `project` id (`""` when the
+    /// chain is absent or the session has no project) and the discovering
+    /// Activity's sorted `actors` set (`[]`). Both are ADDITIVE: per-project
+    /// `/timeline` knowledge documents carry neither, so they decode as nil
+    /// and the per-project path stays byte-for-byte unchanged.
+    public let project: String?
+    public let actors: [String]?
+
+    init(document: AglogDocument) {
+        self.document = document
+        self.project = document.project
+        self.actors = document.actors
+    }
+
+    /// Test/preview construction with explicit derived context (the wire
+    /// decode fills the same fields from the response's additive keys).
+    init(document: AglogDocument, project: String?, actors: [String]?) {
+        self.document = document
+        self.project = project
+        self.actors = actors
+    }
+
+    /// Decode the complete raw Knowledge document plus the two derived keys
+    /// from the same JSON object. `AglogDocument` already tolerates every
+    /// absent schema field; `decodeIfPresent` keeps the derived context
+    /// additive for timeline-shaped payloads.
+    public init(from decoder: Decoder) throws {
+        let document = try AglogDocument(from: decoder)
+        let container = try decoder.container(keyedBy: DerivedContextKeys.self)
+        self.document = document
+        self.project = try container.decodeIfPresent(String.self, forKey: .project)
+            ?? document.project
+        self.actors = try container.decodeIfPresent([String].self, forKey: .actors)
+            ?? document.actors
+    }
+
+    private enum DerivedContextKeys: String, CodingKey {
+        case project
+        case actors
+    }
+
+    public var id: String { document.id }
     var statement: String { document.statement ?? "" }
     var detail: String { document.detail ?? "" }
     /// `about` concept ids, verbatim (chips render the short label).

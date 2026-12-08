@@ -196,8 +196,45 @@ final class GraphModel {
     func inspect(_ displayID: String) {
         selection = selectableID(for: displayID)
         dismissQuickLook()
+        // FR-11 anchored reveal: selecting alone leaves the node wherever the
+        // current pan/zoom put it — center it at the CURRENT zoom (no fit,
+        // no zoom change). No canvas (tests/previews) is an honest no-op.
+        recenter()
         if inspectorPanelVisible { return }
         inspectorPresented = true
+    }
+
+    /// FR-11 "Show in Graph": an ANCHORED cross-project reveal. Sets the
+    /// graph's project scope (the caller passes the derived project for
+    /// project-scoped nodes, `nil`/empty for All Projects/global nodes),
+    /// awaits the load, selects the node, recenters on it, and opens the
+    /// inspector. If the node is absent from that project's payload (a
+    /// concept not linked there, say), falls back to All Projects and
+    /// repeats — never a silent wrong-project landing.
+    func reveal(id: String, projectID: String?) async {
+        let requestedProject = (projectID?.isEmpty == false) ? projectID : nil
+        var resolvedProject = requestedProject
+        self.projectID = requestedProject
+        await load()
+        var found = payload?.nodes.contains { $0.id == id } ?? false
+        if !found, requestedProject != nil {
+            resolvedProject = nil
+            self.projectID = nil
+            await load()
+            found = payload?.nodes.contains { $0.id == id } ?? false
+        }
+        AglogTrace.event(
+            "knowledge_reveal",
+            "id=\(id)",
+            "requested_project=\(requestedProject ?? "all")",
+            "resolved_project=\(resolvedProject ?? "all")",
+            "found=\(found ? 1 : 0)"
+        )
+        guard found else { return }
+        selection = id
+        dismissQuickLook()
+        inspectorPresented = true
+        recenter()
     }
 
     /// The Tier-1 popover's escalate affordance (anchor-divergence rule:

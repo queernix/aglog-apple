@@ -56,6 +56,24 @@ public final class ApiClient: AglogServicing {
         ])
     }
 
+    public func fetchKnowledge(
+        project: String?,
+        concept: String?,
+        actor: String?,
+        days: Int?,
+        q: String?,
+        ref: String?
+    ) async throws -> [KnowledgeEntry] {
+        try await get("knowledge", query: [
+            ("project", project),
+            ("concept", concept),
+            ("actor", actor),
+            ("days", days.map(String.init)),
+            ("q", q),
+            ("ref", ref),
+        ])
+    }
+
     public func workstream(project: String, days: Int?, ref: String?) async throws -> Data {
         try await getData("workstream", query: [
             ("days", days.map(String.init)),
