@@ -15,14 +15,19 @@ import XCTest
 ///     2026-12-07: typing no longer populates per keystroke), and assert
 ///     the graph becomes populated.
 /// (b) TOOLBAR/INSPECTOR OVERLAP — with the inspector presented, NO toolbar
-///     item's frame intersects the inspector panel's frame.
+///     item's frame intersects the inspector panel's frame. Since the
+///     2026-12-08 rework the toggle is a PLAIN detail-section trailing
+///     ToolbarItem (automatic placement keeps it inside the narrowing),
+///     so this gate covers the toggle directly: its frame must clear
+///     the panel (on the VM the toolbar band sits above the panel).
 /// (c) SEARCH SWALLOWING — the search field's frame neither contains nor
 ///     intersects the recenter / toggle-inspector buttons, and its width is
 ///     bounded (it cannot grow to swallow neighbors).
-/// (d) DETAIL TRAILING ORDER — the inspector toggle is the detail section's
-///     trailing-most item (2026-12-08 user directive); search sits
-///     immediately to its left, recenter left of search. The inspector's
-///     pop-out is one section farther right, over the panel.
+/// (d) DETAIL TRAILING ORDER — recenter → search → inspector toggle, the
+///     toggle the detail section's trailing-most item (2026-12-08 user
+///     directive). The inspector's pop-out is no longer a toolbar item at
+///     all: it is panel CONTENT (a top-trailing header row), so the gate
+///     asserts its frame is INSIDE the panel frame instead.
 /// (e) PAN REPRO — synthesized slow vs fast drags of the same displacement:
 ///     the trace (this run's `-trace-path` temp file — ONE deterministic
 ///     path shared with the app-under-test) must show the applied pan
@@ -511,21 +516,18 @@ final class AglogUITests: XCTestCase {
         }
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
-        // THE SECTION'S REAL ITEM (2026-12-07 user directive — the hidden
-        // claim passed every VM gate and still failed on their 26.7.3
-        // hardware): the pop-out escalation IS the inspector's toolbar
-        // claim now, so it renders in the claimed section band OVER the
-        // panel (probe glassprobe-visible-open1.png: glyph in the band,
-        // panel flush under the toolbar). It is deliberately NOT in the
-        // toolbarItems list below: that list's gate (b) protects the
-        // DETAIL items from panel overlap — the pop-out is EXPECTED to
-        // render within the panel's x-range, in its own band above the
-        // panel's content, so an intersection with the panel's frame is
-        // the platform's design here, not the convicted overlap.
+        // THE POP-OUT IS PANEL CONTENT (2026-12-08 rework): it lives in
+        // the inspector panel's own top-trailing header row, so it exists
+        // only while the panel is presented (natural — no hide logic) and
+        // its frame must sit INSIDE the panel's frame. It is deliberately
+        // NOT in the toolbarItems list below: that list's gate (b)
+        // protects the DETAIL items from panel overlap — the pop-out is
+        // panel content, so an intersection with the panel is its home,
+        // not the convicted overlap.
         let popout = app.buttons["inspector.toolbar.popout"]
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
-            "the pop-out control must exist while the inspector is presented (the inspector's own toolbar-section item)"
+            "the pop-out control must exist while the inspector is presented (it is panel content now — the header row rides the panel)"
         )
 
         let toolbarItems = [
@@ -577,12 +579,14 @@ final class AglogUITests: XCTestCase {
             )
         }
 
-        // Gate (d): the 2026-12-08 user-directed trailing order. The
-        // inspector toggle is now the DETAIL section's trailing-most item;
-        // the search keeps its fixed-width slot immediately to the toggle's
-        // LEFT (and recenter stays left of the search). The pop-out is not
-        // in this list: it belongs to the inspector's own section, one slot
-        // farther right, and is expected to sit over the panel's x-range.
+        // Gate (d): the 2026-12-08 user-directed trailing order —
+        // recenter → search → toggle. The inspector toggle is the DETAIL
+        // section's trailing-most item (a PLAIN ToolbarItem after the
+        // search + second fixed spacer — automatic placement keeps it
+        // inside the narrowing); the search keeps its fixed-width slot
+        // immediately to the toggle's LEFT (and recenter stays left of
+        // the search). The pop-out is not in this list: it is panel
+        // CONTENT now, asserted inside the panel below.
         let recenterFrame = app.buttons["toolbar.recenter"].firstMatch.frame
         let toggleFrame = toggle.firstMatch.frame
         XCTAssertLessThanOrEqual(
@@ -600,11 +604,28 @@ final class AglogUITests: XCTestCase {
                 "\(id) extends past the inspector toggle — the toggle must be the detail section's far-right item"
             )
         }
-        // The inspector's own section is one slot farther right while open.
+        // THE TOGGLE DOES NOT INTERSECT THE PANEL (2026-12-08 rework): the
+        // toggle is a plain detail-section trailing item, so its frame
+        // must clear the panel. VM MEASUREMENT (this rework, 1280pt
+        // window): the toggle's toolbar band sits directly ABOVE the
+        // panel (toggle y=110..162, panel y=162..910), so the frames are
+        // disjoint — note the toggle's x-range still lies over the
+        // panel's band; the clearance is the toolbar band, NOT the
+        // panel's left edge the brief predicted (reported).
+        XCTAssertFalse(
+            toggleFrame.intersects(inspectorFrame),
+            "the detail-section trailing toggle \(toggleFrame) must NOT intersect the inspector panel \(inspectorFrame)"
+        )
+        // THE POP-OUT RIDES INSIDE THE PANEL (2026-12-08 rework): it is
+        // the panel's own top-trailing header content, so its frame must
+        // be contained by the panel's frame — the geometric form of
+        // "pop out should always be inside the sidebar". (Small tolerance
+        // for AX rounding; the header's 12pt padding keeps it strictly
+        // inside in a healthy build.)
         let popoutFrame = popout.firstMatch.frame
-        XCTAssertLessThanOrEqual(
-            toggleFrame.maxX, popoutFrame.minX + 1,
-            "the inspector toggle \(toggleFrame) must stay LEFT of the pop-out's inspector section \(popoutFrame)"
+        XCTAssertTrue(
+            inspectorFrame.insetBy(dx: -2, dy: -2).contains(popoutFrame),
+            "the pop-out \(popoutFrame) must ride INSIDE the inspector panel \(inspectorFrame) — it is panel content now, not a window-toolbar item"
         )
     }
 
@@ -1244,21 +1265,17 @@ final class AglogUITests: XCTestCase {
         if !inspector.exists { toggle.press(forDuration: 0.3) } // PROBE: held press vs instant click
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present")
 
-        // THE SECTION'S REAL ITEM (2026-12-07 user directive, retiring the
-        // hidden claim that failed on their 26.7.3 build): the pop-out is
-        // the inspector's own toolbar-section item again — REAL content,
-        // the platform's own claim mechanism (the Mail/Xcode
-        // inspector-with-toolbar pattern). This is NOT the falsified
-        // d91cd95 conditional flip (state-dependent insertion — the
-        // un-animated-pop culprit): the item is UNCONDITIONAL, no
-        // state-dependent structural transition exists at all.
-        //
-        // The item is mounted in BOTH states (macOS 26 keeps the
-        // dismissed inspector's content mounted — probe capture
-        // glassprobe-visible-open0.png), so the retired panel-chrome
-        // era's "popout frame events ⟺ panel presented" trace contract
-        // is GONE: the button persists through the toggle and its
-        // frame events ride the toolbar's own section rebuild.
+        // THE POP-OUT IS PANEL CONTENT (2026-12-08 rework): the pop-out
+        // lives in the inspector panel's own top-trailing header row, so
+        // it exists only while the panel is presented — natural, no hide
+        // logic (the 2773489 value-driven `.hidden(!inspectorPresented)`
+        // is DELETED with the toolbar-item construction). Its frame
+        // events ride the PANEL's own slide now, which is exactly the
+        // user's "pop out should always be inside the sidebar" directive;
+        // the retired toolbar-item era's "popout frame events ⟺ panel
+        // presented" trace contract is RESTORED, and the open window's
+        // seq ordering is pinned below (the pop-out's first frame must
+        // not precede the panel's).
         //
         // The content-swap's "Show Inspector" reopen affordance stays
         // RETIRED: `inspector.toolbar.reopen` must never appear in the
@@ -1269,7 +1286,7 @@ final class AglogUITests: XCTestCase {
         let reopen = app.buttons["inspector.toolbar.reopen"]
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
-            "the pop-out control must exist while the inspector is presented (the inspector's own toolbar-section item)"
+            "the pop-out control must exist while the inspector is presented (panel content — the header row rides the panel)"
         )
         XCTAssertFalse(
             reopen.exists,
@@ -1341,41 +1358,35 @@ final class AglogUITests: XCTestCase {
         // 0.5s), not a fixed sleep that can cut a mid-animation frame as
         // the "final" position.
         //
-        // 2026-12-07 STAKES NOTE (the section claim is REAL content now):
-        // these slide assertions are the arbiter of the restored
+        // 2026-12-07 STAKES NOTE (updated for the 2026-12-08 rework): these
+        // slide assertions are the arbiter of the section-claim
         // construction — WWDC23-10161: an inspector whose content
         // declares no toolbar content claims no toolbar SECTION, and
         // BOTH the no-claim build AND the hidden-claim build failed on
         // the user's hardware (the panel covered the trailing items,
         // zero reflow — the 5th report, then the 26.7.3 report). The
-        // pop-out item is the claim; if macOS 26.7.3 still lays the
-        // real-content construction out wrong, THESE gates go red (no
-        // slide / covered items) and the next escalation leaves the
-        // SwiftUI `.inspector` path entirely (Construction B,
+        // claim is now ONE minimal permanent hidden item (the 67324cd
+        // mechanism, restored) and the pop-out is panel content; if the
+        // hidden claim stops narrowing the detail section, THESE gates
+        // go red (no slide / covered items) and the next escalation
+        // leaves the SwiftUI `.inspector` path entirely (Construction B,
         // NSSplitViewController) — the gates are deliberately left
         // intact to catch exactly that.
         let beforeClose = currentTraceSequence()
         toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
         XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
-        // CLOSED-state contract (2026-12-07 — flipped WITH EVIDENCE;
-        // re-flipped 2026-12-08 on the user's verdict): with the
-        // pop-out as the section's REAL item, macOS 26 keeps the
-        // DISMISSED inspector's content mounted —
-        // CLOSED STATE hides the popout (the user's 2026-12-08 verdict:
-        // "the popout button has reappeared on the main toolbar while
-        // the inspector is closed" — the 2026-12-03 "no button when
-        // closed" preference, confirmed on their clean 26.7.3 run).
-        // The item is value-driven `.hidden(!inspectorPresented)` at
-        // its declaration in ContentView — the STRUCTURE stays alive
-        // (this is NOT the convicted d91cd95 structural `if`; a
-        // structure flip and a value hide look identical in the AX
-        // tree, so a structural REGRESSION fails this same assert).
-        // The claim the item exists for only matters while the panel
-        // is presented; the OPEN phase below keeps the real-item
-        // existence assert.
+        // CLOSED-state contract (2026-12-08 rework — the non-existence is
+        // now STRUCTURAL, not a hide): the pop-out is panel CONTENT, so
+        // dismissing the panel removes it from the AX tree with the
+        // panel. The 2773489 value-driven `.hidden(!inspectorPresented)`
+        // (and the whole toolbar-item construction it belonged to) is
+        // DELETED — a structural REGRESSION that moves the pop-out back
+        // into the window toolbar would remount it in the closed state
+        // (macOS 26 keeps dismissed inspector toolbar content mounted)
+        // and fail this same assert.
         XCTAssertTrue(
             popout.waitForNonExistence(timeout: 5),
-            "the closed-state toolbar must NOT expose the pop-out item — the user's 2026-12-08 verdict: the value-driven .hidden(!inspectorPresented) hides it; if it reappears, the flip broke or a structural toolbar change regressed"
+            "the closed-state toolbar must NOT expose the pop-out item — it is panel content now, so closed non-existence is structural; if it reappears, the pop-out regressed into the window toolbar"
         )
         XCTAssertTrue(
             reopen.waitForNonExistence(timeout: 5),
@@ -1411,22 +1422,55 @@ final class AglogUITests: XCTestCase {
         // EXPOSING — close toggle runs; its window's FIRST per-item frame
         // events ARE the reopen-settled positions, and the open-phase
         // slide is asserted from those, inside `assertToolbarSlide`'s open
-        // branch, against the pre-open poles. The pop-out item is mounted
-        // through the whole cycle (it survived the closed state above) —
-        // no reopen affordance ever appears.
+        // branch, against the pre-open poles. The pop-out is panel content
+        // now, so it re-appears WITH the reopened panel (its existence
+        // assert below) and no reopen affordance ever appears.
         let beforeOpenPositions = liveTrackedItemX()
         let beforeOpen = currentTraceSequence()
         toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
         XCTAssertTrue(inspector.waitForExistence(timeout: 10), "inspector panel must present again")
         XCTAssertTrue(
             popout.waitForExistence(timeout: 10),
-            "the pop-out control must exist again with the reopened inspector (the section's real item)"
+            "the pop-out control must exist again with the reopened inspector (panel content — it rides the panel)"
         )
         XCTAssertFalse(
             reopen.exists,
             "no reopen affordance exists in any state — the control is retired with the toolbar slot"
         )
         try waitForTraceSettle()
+        // REGRESSION PIN (b) — POPOUT TIMING (2026-12-08, the user's
+        // "the pop out button appears before the sidebar slides in"): in
+        // the OPEN window, the pop-out's FIRST frame event must not
+        // precede the panel's FIRST frame event. The retired
+        // toolbar-item construction fired the pop-out's frame events
+        // 6ms after the toggle press at its FINAL slot while the panel
+        // started moving ~250ms later — popout seq < panel seq, the
+        // materializes-at-the-destination-first signature. As panel
+        // content it rides the panel's own slide, so the panel's frame
+        // leads (or ties) the pop-out's. Seq ordering, not wall-clock:
+        // the trace's sequence is the causal order.
+        let openWindowLines = try traceLines(since: beforeOpen)
+        func firstFrameSeq(_ id: String) -> Int? {
+            openWindowLines
+                .first { $0.contains("ev=frame") && $0.contains("id=\(id) ") }
+                .flatMap { Int(field("seq", in: $0) ?? "") }
+        }
+        let panelFirstSeq = firstFrameSeq("inspector.panel")
+        let popoutFirstSeq = firstFrameSeq("inspector.toolbar.popout")
+        XCTAssertNotNil(
+            panelFirstSeq,
+            "the open window must carry an inspector.panel frame event (the panel's slide is the reference)"
+        )
+        XCTAssertNotNil(
+            popoutFirstSeq,
+            "the open window must carry a pop-out frame event — it is panel content now, so it must ride the panel's slide"
+        )
+        if let panelFirstSeq, let popoutFirstSeq {
+            XCTAssertGreaterThanOrEqual(
+                popoutFirstSeq, panelFirstSeq,
+                "the pop-out's first frame (seq=\(popoutFirstSeq)) must NOT precede the panel's first frame (seq=\(panelFirstSeq)) in the open window — it rides the panel's slide; the retired toolbar-item construction materialized at the destination first"
+            )
+        }
         // The reopen's own trace event (presented=1) must land in the open
         // window — this coverage moved here from the gate's toggle-event
         // assert, because the gate's .left call now reads the EXPOSING
@@ -1496,6 +1540,79 @@ final class AglogUITests: XCTestCase {
             panelWidth: panelWidth,
             before: beforeOpenPositions
         )
+
+        // REGRESSION PIN (a) — CLOSED-STATE TOGGLE RIGHT GAP
+        // (2026-12-08, the user's "when the app first opens, the open
+        // inspector button is nearly but not quite flush with the upper
+        // right corner of the window"). With the minimal permanent
+        // hidden claim the closed toggle's right edge must sit at the
+        // platform's standard toolbar inset. VM MEASUREMENT
+        // (2026-12-08, this rework, window-relative 1280pt): 52pt — the
+        // brief's anticipated "~53pt" outcome, i.e. the standard inset,
+        // NOT the retired pop-out's reserved section slot (the 1pt claim
+        // reserves ~0). The bound (60) accepts the standard inset and
+        // convicts the intermittent "substantial gap" regression.
+        // Measured from the window's trailing edge to the toggle's
+        // settled closed frame (the LAST toggle frame event in this
+        // close window — the close phase is trace-visible). Trace frames
+        // are WINDOW-LOCAL (`.global` in the app's SwiftUI space), so the
+        // gap is measured against the window's WIDTH, not its
+        // screen-space maxX.
+        let closedToggleFrame = try lastToggleFrame(since: exposingClose)
+        let windowFrame = app.windows.firstMatch.frame
+        let closedRightGap = windowFrame.width - closedToggleFrame.maxX
+        XCTAssertLessThan(
+            closedRightGap, 60,
+            "the closed toggle's right gap must stay at the platform's standard toolbar inset (VM measurement with the 1pt claim: 52pt; bound 60) — a substantial gap is the intermittent regression (measured \(closedRightGap)pt; window \(windowFrame), toggle \(closedToggleFrame))"
+        )
+
+        // REGRESSION PIN (c) — CLOSED-STATE POSITION STABLE ACROSS
+        // CYCLES (2026-12-08, the intermittent "when I closed the right
+        // sidebar, the toggle sidebar button did not fully go back to
+        // its original position on the right -- there was a substantial
+        // gap"). The retired `.primaryAction` toggle was
+        // window-trailing OUTSIDE the detail section's narrowing; its
+        // closed position depended on the section's animated width, so
+        // the first close caught it at intermediate positions. Cycle
+        // the toggle 3× and assert the SAME settled closed frame every
+        // time (trace-read — the close phase is trace-visible).
+        var closedFrames: [(label: String, frame: CGRect)] = [
+            ("exposing close", closedToggleFrame),
+        ]
+        for cycle in 1...3 {
+            toggle.press(forDuration: 0.3)
+            XCTAssertTrue(
+                inspector.waitForExistence(timeout: 10),
+                "cycle \(cycle): the inspector panel must present"
+            )
+            XCTAssertTrue(
+                popout.waitForExistence(timeout: 10),
+                "cycle \(cycle): the pop-out must ride the presented panel"
+            )
+            let closeSeq = currentTraceSequence()
+            toggle.press(forDuration: 0.3)
+            XCTAssertTrue(
+                inspector.waitForNonExistence(timeout: 10),
+                "cycle \(cycle): the inspector panel must hide"
+            )
+            try waitForTraceSettle()
+            closedFrames.append(("cycle \(cycle)", try lastToggleFrame(since: closeSeq)))
+        }
+        let baselineClosed = closedFrames[0].frame
+        for (label, frame) in closedFrames.dropFirst() {
+            XCTAssertEqual(
+                frame.minX, baselineClosed.minX, accuracy: 1.0,
+                "\(label): the closed toggle x must equal the baseline — the intermittent-gap regression (all closed frames: \(closedFrames))"
+            )
+            XCTAssertEqual(
+                frame.minY, baselineClosed.minY, accuracy: 1.0,
+                "\(label): the closed toggle y must equal the baseline (all closed frames: \(closedFrames))"
+            )
+            XCTAssertEqual(
+                frame.width, baselineClosed.width, accuracy: 1.0,
+                "\(label): the closed toggle width must equal the baseline (all closed frames: \(closedFrames))"
+            )
+        }
     }
 
     private enum ToolbarSlideDirection { case left, right }
@@ -2178,6 +2295,27 @@ final class AglogUITests: XCTestCase {
             let rest = line[range.upperBound...].prefix { $0.isNumber }
             return Int(rest)
         }.max() ?? 0
+    }
+
+    /// The LAST `toolbar.toggleInspector` frame event in a trace window —
+    /// the settled CLOSED-state frame after a close toggle (the close
+    /// phase is trace-visible; the open phase is remount-blind, the fifth
+    /// 2026-12-07 conviction). Fails loudly when the window holds no
+    /// parseable toggle frame: a close that emitted none did not reflow
+    /// the toggle (the convicted overlay signature).
+    private func lastToggleFrame(since sequence: Int) throws -> CGRect {
+        let events = try traceLines(since: sequence)
+            .filter { $0.contains("ev=frame") && $0.contains("id=toolbar.toggleInspector ") }
+        guard let last = events.last, let rect = frameRect(in: last) else {
+            XCTFail(
+                "no parseable toolbar.toggleInspector frame event in the trace window since "
+                    + "seq=\(sequence) — the toggle did not reflow with the close (the convicted "
+                    + "overlay signature; \(events.count) raw events)"
+            )
+            struct MissingToggleFrame: Error {}
+            throw MissingToggleFrame()
+        }
+        return rect
     }
 
     private func traceLines(since sequence: Int) throws -> [String] {

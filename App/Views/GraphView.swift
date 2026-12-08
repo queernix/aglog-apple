@@ -742,16 +742,23 @@ struct GraphView: View {
     // the show inspector button to be over on the right where the pop out is
     // currently. it does not make much sense for it to share a capsule with
     // the recenter graph button"): Recenter is now ALONE in its
-    // `ToolbarItemGroup`; the inspector toggle is a separate
-    // `ToolbarItem(placement: .primaryAction)` in the detail section's
-    // far-right slot, immediately LEFT of the inspector section's pop-out
-    // when the panel is presented. The toggle stays in the MAIN toolbar
-    // because it is also the OPEN affordance. A SECOND `ToolbarSpacer(.fixed)`
-    // sits between search and toggle: placement sections may not split glass
-    // capsules on their own, and the M2.8/M2.9 lesson is that separate
-    // items/groups are not enough. Final order:
+    // `ToolbarItemGroup`; the inspector toggle is a separate plain
+    // `ToolbarItem` declared after the search and the SECOND
+    // `ToolbarSpacer(.fixed)`. Automatic placement keeps it INSIDE the
+    // detail section — the region that narrows with the inspector — so it
+    // rides the detail layout rather than the window-trailing slot, and
+    // sits flush right (standard inset only) when closed. (The 2026-12-08
+    // first cut used `.primaryAction`; the window-trailing slot sits
+    // OUTSIDE the detail section's narrowing — the VM trace convicted it:
+    // open, the toggle sat over the panel's band; close, it traveled only
+    // ~18pt and its resting position depended on the section's animated
+    // width, the intermittent-gap mechanism.) The toggle stays in the MAIN toolbar
+    // because it is also the OPEN affordance; the pop-out it used to sit
+    // beside now lives INSIDE the panel (ContentView), riding the panel's
+    // own slide. The SECOND `ToolbarSpacer(.fixed)` keeps it out of the
+    // search field's glass capsule (the M2.8/M2.9 lesson: separate
+    // items/groups are not enough). Final order:
     // filters | recenter | spacer | search (170pt) | spacer | toggle
-    // (then the inspector section's pop-out, when presented).
 
     @ToolbarContentBuilder
     private var graphToolbar: some ToolbarContent {
@@ -778,11 +785,15 @@ struct GraphView: View {
         ToolbarItem {
             searchItem
         }
-        // The SECOND capsule split (2026-12-08): the toggle moves to the
-        // detail section's trailing `.primaryAction` slot, but must not join
-        // the search field's glass capsule on the way there.
+        // The SECOND capsule split (2026-12-08): the toggle is the detail
+        // section's trailing item, but must not join the search field's
+        // glass capsule on the way there. PLAIN `ToolbarItem` — automatic
+        // placement keeps it in the detail section (the region that
+        // narrows with the panel); `.primaryAction` was window-trailing,
+        // outside the narrowing, and is the convicted intermittent-gap
+        // construction.
         ToolbarSpacer(.fixed)
-        ToolbarItem(placement: .primaryAction) {
+        ToolbarItem {
             inspectorToggleButton
         }
     }
@@ -944,11 +955,14 @@ struct GraphView: View {
     }
 
     /// Inspector toggle at the detail section's trailing edge (2026-12-08
-    /// user directive — it used to share Recenter's capsule; it now sits
-    /// where the pop-out's section begins when the panel is open, one slot
-    /// left of the pop-out itself). It stays in the MAIN toolbar because it
-    /// is also the OPEN affordance. The stable AX id and measured width are
-    /// load-bearing (the toggle gate + M2.10 collapse math).
+    /// user directive — it used to share Recenter's capsule). A plain
+    /// `ToolbarItem` after the search + second fixed spacer: automatic
+    /// placement keeps it in the detail section, so it rides the detail
+    /// layout as the section narrows (not the window-trailing slot), and
+    /// sits flush right (standard inset only) when closed. It stays in the
+    /// MAIN toolbar because it is also the OPEN affordance. The stable AX
+    /// id and measured width are load-bearing (the toggle gate + M2.10
+    /// collapse math).
     private var inspectorToggleButton: some View {
         Button {
             model.inspectorPresented.toggle()
