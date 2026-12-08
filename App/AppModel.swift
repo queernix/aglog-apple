@@ -28,8 +28,26 @@ final class AppModel {
 
     let config: AppConfig
 
-    private let clientFactory: @MainActor (AppConfig) -> any AglogServicing
+    /// The production factory is fallible because `baseURLString` is
+    /// user-editable: `URL(string:)` legitimately rejects intermediate typing
+    /// states ("http://[", a pasted space, a half-entered port). Modeling that
+    /// as a `Result` lets the caller KEEP the previous working client instead
+    /// of trapping. Injected test/preview factories stay infallible and are
+    /// adapted to `.success` below.
+    private enum ClientFactoryError: Error {
+        case invalidBaseURL
+    }
+    private typealias ClientFactory = @MainActor (AppConfig) -> Result<any AglogServicing, ClientFactoryError>
+
+    private static let invalidBaseURLError = "Invalid base URL"
+
+    private let clientFactory: ClientFactory
     private var client: any AglogServicing
+
+    /// True while `config.baseURL` is invalid. Used so the user-facing
+    /// configuration error is cleared exactly once a valid edit lands, while
+    /// unrelated connection errors keep their existing lifecycle.
+    private var baseURLWasInvalid = false
 
     // FR-17 healthy-cadence bounds (5 s connected; doubling backoff capped
     // at 30 s while down) — resolved per iteration by `nextPollInterval`
@@ -73,21 +91,41 @@ final class AppModel {
     /// deliberate `connect()` event (see `connect()`).
     var refetchGraph: (() -> Void)?
 
-    init(
+    /// Production construction path. Tests deliberately use this initializer
+    /// (no injected factory) when proving malformed user input is harmless.
+    convenience init(config: AppConfig) {
+        self.init(config: config, resultFactory: Self.productionClient)
+    }
+
+    /// Test/preview construction path: injected factories stay infallible and
+    /// are adapted onto the same `Result`-shaped rebuild path.
+    convenience init(
         config: AppConfig,
-        clientFactory: @MainActor @escaping (AppConfig) -> any AglogServicing = { config in
-            guard let url = config.baseURL else {
-                fatalError("Invalid base URL: \(config.baseURLString)")
-            }
-            return ApiClient(baseURL: url, token: config.token.isEmpty ? nil : config.token)
-        }
+        clientFactory: @MainActor @escaping (AppConfig) -> any AglogServicing
     ) {
+        self.init(config: config, resultFactory: { config in
+            .success(clientFactory(config))
+        })
+    }
+
+    private init(config: AppConfig, resultFactory: @escaping ClientFactory) {
         self.config = config
-        self.clientFactory = clientFactory
-        self.client = clientFactory(config)
+        self.clientFactory = resultFactory
+        switch resultFactory(config) {
+        case .success(let client):
+            self.client = client
+        case .failure:
+            // There is no previous client at launch. Use a client that fails
+            // every request immediately; the visible/copyable error is the
+            // same `lastError` surface the edit path uses, and the first
+            // valid edit replaces it.
+            self.client = InvalidBaseURLClient()
+            self.state = .disconnected
+            self.lastError = Self.invalidBaseURLError
+            self.baseURLWasInvalid = true
+        }
         config.baseURLStringDidExternallyChange = { [weak self] in
-            guard let self else { return }
-            self.client = self.clientFactory(self.config)
+            self?.rebuildClientAfterConfigurationChange()
         }
         // First-user auth fix: token edits (Settings SecureField binds the
         // setter directly) must rebuild the client, or every retry probes with the
@@ -113,8 +151,56 @@ final class AppModel {
         //     probe + ONE refetch for a non-empty token, the honest state
         //     reset for an empty one.
         config.tokenDidExternallyChange = { [weak self] in
-            guard let self else { return }
-            self.client = self.clientFactory(self.config)
+            self?.rebuildClientAfterConfigurationChange()
+        }
+    }
+
+    private static func productionClient(
+        config: AppConfig
+    ) -> Result<any AglogServicing, ClientFactoryError> {
+        guard let url = config.baseURL else {
+            return .failure(.invalidBaseURL)
+        }
+        return .success(ApiClient(
+            baseURL: url,
+            token: config.token.isEmpty ? nil : config.token
+        ))
+    }
+
+    /// The shared setter-level invalidation path for URL and token edits.
+    ///
+    /// Invalid URL: do NOT call the factory and do NOT replace the client.
+    /// Keep serving through the last working client, and surface the
+    /// configuration error through `lastError` (the existing banner/error
+    /// surface). Valid URL: rebuild exactly as before; if this edit is the
+    /// recovery from an invalid URL, clear that error and return the
+    /// connection state to the honest "unknown until probed" `.idle`.
+    /// Valid-URL edits made while the URL was already valid retain their
+    /// pre-existing behavior: rebuild only, no state/error side effects.
+    private func rebuildClientAfterConfigurationChange() {
+        guard config.baseURL != nil else {
+            baseURLWasInvalid = true
+            state = .disconnected
+            lastError = Self.invalidBaseURLError
+            return
+        }
+
+        let recoveredFromInvalidBaseURL = baseURLWasInvalid
+        baseURLWasInvalid = false
+        switch clientFactory(config) {
+        case .success(let rebuilt):
+            client = rebuilt
+            if recoveredFromInvalidBaseURL {
+                state = .idle
+                lastError = nil
+            }
+        case .failure:
+            // Defensive: the only production failure is an invalid URL, which
+            // the guard above already handled. Keep the previous client if a
+            // future fallible factory ever reports another failure.
+            baseURLWasInvalid = true
+            state = .disconnected
+            lastError = Self.invalidBaseURLError
         }
     }
 
@@ -125,7 +211,7 @@ final class AppModel {
     func probeOnce() async {
         guard config.baseURL != nil else {
             state = .disconnected
-            lastError = "Invalid base URL"
+            lastError = Self.invalidBaseURLError
             return
         }
         if state != .connected { state = .connecting }
@@ -236,7 +322,7 @@ final class AppModel {
     /// not just views that remember to call this); keep this method for explicit
     /// re-apply flows like ConnectionView's Apply button.
     func clientDidReconfigure() {
-        client = clientFactory(config)
+        rebuildClientAfterConfigurationChange()
     }
 
     /// The live client for feature views/models (spec §6.5: views depend on the
@@ -261,4 +347,22 @@ final class AppModel {
     private static func describe(_ error: Error) -> String {
         AglogErrorDescription.describe(error)
     }
+}
+
+/// Launch-only placeholder for an already-invalid persisted Base URL, where
+/// there is no previous working client to retain. Every request fails fast
+/// with `.badURL`; the configuration error itself lives on `AppModel.lastError`
+/// (not a fabricated network response). The first valid URL edit replaces it.
+private struct InvalidBaseURLClient: AglogServicing {
+    func meta() async throws -> Meta { throw URLError(.badURL) }
+    func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload { throw URLError(.badURL) }
+    func document(id: String, ref: String?) async throws -> AglogDocument { throw URLError(.badURL) }
+    func rawDocument(id: String, ref: String?) async throws -> Data { throw URLError(.badURL) }
+    func projects(ref: String?) async throws -> [ProjectSummary] { throw URLError(.badURL) }
+    func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline { throw URLError(.badURL) }
+    func workstream(project: String, days: Int?, ref: String?) async throws -> Data { throw URLError(.badURL) }
+    func review(days: Int?, ref: String?) async throws -> ReviewReport { throw URLError(.badURL) }
+    func revisions(limit: Int?) async throws -> [RevisionInfo] { throw URLError(.badURL) }
+    func cluster(k: Int?) async throws -> ClusterResponse { throw URLError(.badURL) }
+    func link(_ request: LinkRequest) async throws -> LinkResponse { throw URLError(.badURL) }
 }

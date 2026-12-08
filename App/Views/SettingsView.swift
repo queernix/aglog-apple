@@ -18,7 +18,10 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
-        SettingsConfigForm(config: appModel.config) {
+        SettingsConfigForm(
+            config: appModel.config,
+            connectionError: appModel.lastError
+        ) {
             Task { await appModel.connect() }
         }
         .formStyle(.grouped)
@@ -28,14 +31,19 @@ struct SettingsView: View {
 
 private struct SettingsConfigForm: View {
     @Bindable var config: AppConfig
+    /// AppModel's existing error surface, mirrored here while the URL is
+    /// invalid so the failure is visible/copyable in the window where the
+    /// user is editing it (the main window's banner shows the same string).
+    let connectionError: String?
     /// The DISCRETE connect action (2026-12-07): the one deliberate network
     /// event after a credential edit — the Connect button AND the token
     /// field's Return drive the SAME closure (one source of truth, like
     /// ConnectionView's Apply).
     let connect: () -> Void
 
-    init(config: AppConfig, connect: @escaping () -> Void) {
+    init(config: AppConfig, connectionError: String?, connect: @escaping () -> Void) {
         self.config = config
+        self.connectionError = connectionError
         self.connect = connect
     }
 
@@ -51,6 +59,14 @@ private struct SettingsConfigForm: View {
             Section("Server") {
                 TextField("Base URL", text: $config.baseURLString)
                     .accessibilityIdentifier("settings.baseURL")
+                if config.baseURL == nil, let connectionError {
+                    // The malformed edit's error rides the same verbatim,
+                    // selectable/copyable component as every other app error.
+                    CopyableMessageText(text: connectionError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("settings.baseURLError")
+                }
                 SecureField("Bearer token (optional)", text: $config.token)
                     .accessibilityIdentifier("settings.token")
                     .onSubmit { connect() }
