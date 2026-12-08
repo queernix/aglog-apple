@@ -19,8 +19,10 @@ import XCTest
 /// (c) SEARCH SWALLOWING — the search field's frame neither contains nor
 ///     intersects the recenter / toggle-inspector buttons, and its width is
 ///     bounded (it cannot grow to swallow neighbors).
-/// (d) SEARCH POSITION — the search field is the trailing-most toolbar item
-///     (its frame.maxX is the largest).
+/// (d) DETAIL TRAILING ORDER — the inspector toggle is the detail section's
+///     trailing-most item (2026-12-08 user directive); search sits
+///     immediately to its left, recenter left of search. The inspector's
+///     pop-out is one section farther right, over the panel.
 /// (e) PAN REPRO — synthesized slow vs fast drags of the same displacement:
 ///     the trace (this run's `-trace-path` temp file — ONE deterministic
 ///     path shared with the app-under-test) must show the applied pan
@@ -53,7 +55,7 @@ import XCTest
 ///     proven by 4 events; run 2 read the same 1377.0 — so every SEARCH
 ///     live-frame assert retires for the run when the remount is
 ///     trace-proven, its coverage living in the geometry gate + the
-///     trace conviction + exists + the ToolbarSpacer's structural
+///     trace conviction + exists + the ToolbarSpacers' structural
 ///     order), and the open-phase AX refresh is NONDETERMINISTIC (run 4
 ///     fresh / run 5 stale-past-10s, same code path — an instrument
 ///     that is right only sometimes is not a gate for anything; the
@@ -488,6 +490,10 @@ final class AglogUITests: XCTestCase {
 
     // MARK: - Toolbar geometry gates (b, c, d)
 
+    /// The historical name is retained because the VM gate scripts select
+    /// it. Since the 2026-12-08 user directive its detail-order assertion
+    /// is about the inspector toggle (the detail section's far-right item),
+    /// not the search field.
     func testToolbarGeometryNoOverlapSearchTrailingAndBounded() throws {
         let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -526,8 +532,8 @@ final class AglogUITests: XCTestCase {
             ("toolbar.timeWindow", app.descendants(matching: .any)["toolbar.timeWindow"]),
             ("toolbar.dataset", app.descendants(matching: .any)["toolbar.dataset"]),
             ("toolbar.recenter", app.buttons["toolbar.recenter"]),
-            ("toolbar.toggleInspector", toggle),
             ("toolbar.search", app.descendants(matching: .any)["toolbar.search"]),
+            ("toolbar.toggleInspector", toggle),
         ]
         let inspectorFrame = inspector.firstMatch.frame
 
@@ -571,14 +577,35 @@ final class AglogUITests: XCTestCase {
             )
         }
 
-        // Gate (d): the search field is the trailing-most toolbar item.
-        for (id, element) in toolbarItems where id != "toolbar.search" {
+        // Gate (d): the 2026-12-08 user-directed trailing order. The
+        // inspector toggle is now the DETAIL section's trailing-most item;
+        // the search keeps its fixed-width slot immediately to the toggle's
+        // LEFT (and recenter stays left of the search). The pop-out is not
+        // in this list: it belongs to the inspector's own section, one slot
+        // farther right, and is expected to sit over the panel's x-range.
+        let recenterFrame = app.buttons["toolbar.recenter"].firstMatch.frame
+        let toggleFrame = toggle.firstMatch.frame
+        XCTAssertLessThanOrEqual(
+            recenterFrame.maxX, searchFrame.minX,
+            "recenter \(recenterFrame) must sit LEFT of search \(searchFrame) — order: recenter | spacer | search | spacer | toggle"
+        )
+        XCTAssertLessThanOrEqual(
+            searchFrame.maxX, toggleFrame.minX,
+            "search \(searchFrame) must sit LEFT of the trailing inspector toggle \(toggleFrame) — the 2026-12-08 user-directed order"
+        )
+        for (id, element) in toolbarItems where id != "toolbar.toggleInspector" {
             XCTAssertLessThanOrEqual(
                 element.firstMatch.frame.maxX,
-                searchFrame.maxX + 1,
-                "\(id) extends past the search field — search must be the far-right item"
+                toggleFrame.maxX + 1,
+                "\(id) extends past the inspector toggle — the toggle must be the detail section's far-right item"
             )
         }
+        // The inspector's own section is one slot farther right while open.
+        let popoutFrame = popout.firstMatch.frame
+        XCTAssertLessThanOrEqual(
+            toggleFrame.maxX, popoutFrame.minX + 1,
+            "the inspector toggle \(toggleFrame) must stay LEFT of the pop-out's inspector section \(popoutFrame)"
+        )
     }
 
     // MARK: - Pan repro attempt (gate e)
@@ -1152,7 +1179,7 @@ final class AglogUITests: XCTestCase {
     ///   now MOVEMENT-THEN-STILLNESS (`transitionSettledFrame`): move
     ///   off the pre-toggle pole first, then settle.
     /// • ZOMBIE AX NODE (the FOURTH run): with the fixed items green, the
-    ///   search's trailing-order read then failed as never-moved-off-the-
+    ///   search's detail-order read then failed as never-moved-off-the-
     ///   pole (pole x=1377.0, last read (1377.0, 123.0, 172.0, 26.0),
     ///   4 trace events, 10s movement window) — the query resolves the
     ///   torn-down view's zombie AX node, which serves its final frame
@@ -1167,7 +1194,7 @@ final class AglogUITests: XCTestCase {
     ///   (testToolbarGeometryNoOverlapSearchTrailingAndBounded —
     ///   settled-open trailing bound + no panel overlap, green in every
     ///   run), (ii) the close-phase trace conviction, (iii)
-    ///   exists-in-some-presentation, (iv) the ToolbarSpacer's
+    ///   exists-in-some-presentation, (iv) the ToolbarSpacers'
     ///   structural order guarantee.
     /// • NONDETERMINISTIC OPEN-PHASE AX REFRESH (the FIFTH run): run 4
     ///   read the recenter's open-phase slide FRESH (the
@@ -1489,7 +1516,7 @@ final class AglogUITests: XCTestCase {
     /// final frame forever, so every SEARCH live-frame read in the run is
     /// unmeasurable and retires together). Set by
     /// `assertSearchSlidesOrDegrades` when it sees the artifact and
-    /// consulted by the same function's trailing-order guard (the run-5
+    /// consulted by the same function's detail-order guard (the run-5
     /// restructure removed the other consumers: the settled-open
     /// clearance loop retired wholesale with the fifth conviction, and
     /// the search gates now run from the close phase's call only — see
@@ -1617,7 +1644,7 @@ final class AglogUITests: XCTestCase {
     /// code path) retired its open-phase fixed-item callers — the
     /// open-phase AX refresh is NONDETERMINISTIC, so those reads measure
     /// from the trace now (the exposing close window's first events).
-    /// The search's held-case trailing-order read is this poll's
+    /// The search's held-case detail-order read is this poll's
     /// remaining consumer; the poll stays in the codebase for it.
     private func transitionSettledFrame(
         of id: String,
@@ -1914,7 +1941,7 @@ final class AglogUITests: XCTestCase {
         // The search's own gates run from the CLOSE phase's call ONLY
         // (run-5 restructure): the .left call reads the exposing close
         // window at a CLOSED-again settled state — its held-case
-        // trailing-order read would wait for movement off the PRE-OPEN
+        // detail-order read would wait for movement off the PRE-OPEN
         // CLOSED poles that the state's frames legitimately sit ON (a
         // false red in every held run; in flip runs it would retire on
         // the stash and assert nothing). The close call's window and
@@ -1957,12 +1984,14 @@ final class AglogUITests: XCTestCase {
     ///   • EXISTS after the toggle in SOME presentation (M2.10's
     ///     never-silently-vanishes rule — the field and the magnifier
     ///     both carry `toolbar.search`);
-    ///   • TRAILING ORDER at the settled end state — CONVICTION-GATED
+    ///   • DETAIL ORDER at the settled end state — CONVICTION-GATED
     ///     (run 4, the fourth conviction): LIVE only when the
     ///     presentation provably HELD (slide-frame events only, no (0,0)
     ///     artifact — the frame is a live, non-remounted node, and its
-    ///     MOVEMENT-THEN-STILLNESS frame must sit RIGHT of the fixed
-    ///     items'); RETIRED for the run when the remount is trace-proven
+    ///     MOVEMENT-THEN-STILLNESS frame must sit LEFT of the trailing
+    ///     inspector toggle — the 2026-12-08 user-directed order; the
+    ///     pre-move assertion had search RIGHT of the toggle);
+    ///     RETIRED for the run when the remount is trace-proven
     ///     (the (0,0) teardown artifact — the query would resolve the
     ///     torn-down view's ZOMBIE AX node, which serves its final frame
     ///     forever: run 4's pole x=1377.0, last read (1377.0, 123.0,
@@ -1972,7 +2001,7 @@ final class AglogUITests: XCTestCase {
     ///     settled-open trailing bound + no panel overlap, green in
     ///     every run), (ii) the close-phase trace conviction (the flip
     ///     provably ran), (iii) exists-in-some-presentation, (iv) the
-    ///     ToolbarSpacer's structural order guarantee.
+    ///     ToolbarSpacers' structural order guarantee.
     /// The settled no-overlap against the presented panel is not asserted
     /// live anywhere anymore (the run-5 restructure): (d) is closed-only,
     /// and the search's settled-open coverage is the geometry gate in
@@ -2029,12 +2058,12 @@ final class AglogUITests: XCTestCase {
         // convictions (run 2 stale-quiet under stillness, run 4 stale past
         // a full movement window): the search's live frame across its
         // remount is UNMEASURABLE with this instrumentation. Retire the
-        // trailing-order read for this run — its coverage lives in (i) the
+        // detail-order read for this run — its coverage lives in (i) the
         // geometry gate (testToolbarGeometryNoOverlapSearchTrailingAndBounded
         // — settled-open trailing bound + no panel overlap, green in every
         // run), (ii) the close-phase trace conviction (the flip provably
         // ran), (iii) exists-in-some-presentation above, and (iv) the
-        // ToolbarSpacer's structural order guarantee. When NO flip ran
+        // ToolbarSpacers' structural order guarantee. When NO flip ran
         // (presentation HELD — slide-frame events only, no artifact) the
         // frame is a live, non-remounted node: the order assert below
         // STAYS LIVE — the held case is measurable and must stay gated.
@@ -2050,14 +2079,17 @@ final class AglogUITests: XCTestCase {
         if flipRemountRan { searchRemountProvenThisRun = true }
         guard !searchRemountProvenThisRun else {
             // RETIRED BY CONVICTION — see the ZOMBIE-NODE GATE above. The
-            // (i)–(iv) coverage map carries the trailing-order invariant
+            // (i)–(iv) coverage map carries the detail-order invariant
             // for this run; nothing is asserted here.
             return
         }
 
-        // TRAILING ORDER at the settled end state — LIVE ONLY IN THE HELD
+        // DETAIL ORDER at the settled end state — LIVE ONLY IN THE HELD
         // CASE (the ZOMBIE-NODE GATE above retires this read whenever the
-        // remount is trace-proven). MOVEMENT-THEN-STILLNESS reads at the
+        // remount is trace-proven). Since the 2026-12-08 user directive the
+        // inspector toggle is the detail section's trailing item, so this
+        // reads search LEFT of the toggle (the pre-move assertion read
+        // search RIGHT of it). MOVEMENT-THEN-STILLNESS reads at the
         // SAME settled moment: each frame must first MOVE off its
         // pre-toggle pole (a stale pre-remount frame is maximally still,
         // so stillness alone cannot detect it — the third 2026-12-07
@@ -2122,9 +2154,9 @@ final class AglogUITests: XCTestCase {
             diagnostic = "before-pole unresolved"
         }
         XCTAssertGreaterThanOrEqual(
-            searchFrame.minX, toggleFrame.maxX,
-            "the search must sit RIGHT of the fixed items at the settled end state — the "
-                + "ToolbarSpacer guarantees the order in both presentations (search="
+            toggleFrame.minX, searchFrame.maxX,
+            "the inspector toggle must sit RIGHT of search at the settled end state — the "
+                + "second ToolbarSpacer guarantees the 2026-12-08 order in both presentations (search="
                 + "\(searchFrame), toggle=\(toggleFrame), \(diagnostic), panel "
                 + "width=\(panelWidth), \(searchEvents.count) search trace events in the window)"
         )

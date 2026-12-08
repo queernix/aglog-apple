@@ -33,10 +33,10 @@ struct ToolbarSearchPresentationTests {
             + flexible.reduce(0, +)
             + CGFloat(flexible.count) * GraphToolbarMetrics.itemSlotPadding
             + GraphToolbarMetrics.searchFieldWidth
-            + GraphToolbarMetrics.fixedSpacerWidth
+            + 2 * GraphToolbarMetrics.fixedSpacerWidth
             + GraphToolbarMetrics.sectionEdgePadding
         #expect(feasible == expected,
-                "feasible = picker + items+slots + field + spacer + padding")
+                "feasible = picker + items+slots + field + two spacers + padding")
     }
 
     @Test("measured item widths tighten the threshold (the estimate is only the floor)")

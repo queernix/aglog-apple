@@ -726,9 +726,12 @@ struct ContentView: View {
     /// flip is documented there if the user rejects it).
     ///
     /// The retired-slot era's "Show Inspector" reopen content
-    /// (`inspector.toolbar.reopen`) stays deleted — the persistent
-    /// trailing Toggle Inspector button (same glyph it always wore,
-    /// same model path) remains the one-action way back.
+    /// (`inspector.toolbar.reopen`) stays deleted — the persistent Toggle
+    /// Inspector button in the DETAIL section's trailing `.primaryAction`
+    /// slot (2026-12-08 user directive: out of Recenter's capsule, over by
+    /// the pop-out; same glyph and model path it always wore) remains the
+    /// one-action way back. It sits immediately LEFT of this pop-out's
+    /// inspector section while the panel is presented.
     ///
     /// The disabled state stays payload-honest (visible-but-greyed,
     /// never vanishing): with nothing fetched there is nothing to tear

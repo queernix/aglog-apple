@@ -718,13 +718,12 @@ struct GraphView: View {
     //
     // M2.8 LAYOUT (USER-DIRECTED, third report: "the toggle inspector and
     // recenter buttons are inside the search box when the inspector is
-    // closed… Search box should be on the far right"): the search field is
-    // the FINAL, trailing-most toolbar item with a hard-bounded width
+    // closed… Search box should be on the far right"): the search field sits
+    // to the RIGHT of the filter/recenter items with a hard-bounded width
     // (170pt — a TextField is width-greedy; the bound is what keeps it from
-    // swallowing its neighbors), and Recenter + Toggle Inspector sit to its
-    // LEFT. Every item carries an accessibility identifier (the XCUI
-    // geometry gates query them) and reports its global frame to the
-    // evidence trace.
+    // swallowing its neighbors). Every item carries an accessibility
+    // identifier (the XCUI geometry gates query them) and reports its global
+    // frame to the evidence trace.
     //
     // M2.9 CAPSULE ISOLATION (CONVICTED BY THE USER'S FOURTH REPORT: "the
     // buttons are still inside the search box, but on the left side of it
@@ -735,12 +734,24 @@ struct GraphView: View {
     // shared capsule background. The split is `ToolbarSpacer(.fixed)`: it
     // ends the capsule before the search item, so the field stands alone
     // (its own 170pt capsule) with the buttons fully outside it. The search
-    // field stays its own `ToolbarItem` (never a group-mate of the
-    // buttons), trailing-most per the standing user directive, and its
-    // width stays FIXED (`.frame(width:)` — ideal+min+max, not merely a
-    // maxWidth) so it can never grow into anyone. View actions (Recenter,
-    // Toggle Inspector) get their own `ToolbarItemGroup`, separate from the
-    // filter/aggregation group, so each capsule is one semantic set.
+    // field stays its own `ToolbarItem` (never a group-mate of the buttons)
+    // and its width stays FIXED (`.frame(width:)` — ideal+min+max, not
+    // merely a maxWidth) so it can never grow into anyone.
+    //
+    // 2026-12-08 TRAILING LAYOUT (USER-DIRECTED: "it would make sense for
+    // the show inspector button to be over on the right where the pop out is
+    // currently. it does not make much sense for it to share a capsule with
+    // the recenter graph button"): Recenter is now ALONE in its
+    // `ToolbarItemGroup`; the inspector toggle is a separate
+    // `ToolbarItem(placement: .primaryAction)` in the detail section's
+    // far-right slot, immediately LEFT of the inspector section's pop-out
+    // when the panel is presented. The toggle stays in the MAIN toolbar
+    // because it is also the OPEN affordance. A SECOND `ToolbarSpacer(.fixed)`
+    // sits between search and toggle: placement sections may not split glass
+    // capsules on their own, and the M2.8/M2.9 lesson is that separate
+    // items/groups are not enough. Final order:
+    // filters | recenter | spacer | search (170pt) | spacer | toggle
+    // (then the inspector section's pop-out, when presented).
 
     @ToolbarContentBuilder
     private var graphToolbar: some ToolbarContent {
@@ -749,21 +760,30 @@ struct GraphView: View {
             typeFilterMenu
             groupByMenu
         }
-        // View actions, their own item group (distinct from the filters).
+        // View action, ALONE in its own item group (2026-12-08 user
+        // directive): one semantic action, one capsule — the inspector
+        // toggle no longer shares it.
         ToolbarItemGroup {
             recenterButton
-            inspectorToggleButton
         }
         // The Liquid Glass capsule split (macOS 26): ends the shared glass
         // background here so the search field's capsule contains ONLY the
         // field — the convicted "buttons inside the search box" geometry.
         ToolbarSpacer(.fixed)
-        // The search field, FAR TRAILING (user directive), alone in its
-        // capsule, fixed 170pt wide — or, below the feasible toolbar width,
-        // the magnifier button that expands it back (M2.10: the field never
-        // silently vanishes; it degrades and returns).
+        // The search field, alone in its capsule, fixed 170pt wide — or,
+        // below the feasible toolbar width, the magnifier button that
+        // expands it back (M2.10: the field never silently vanishes; it
+        // degrades and returns). It is no longer trailing-most: the user's
+        // 2026-12-08 directive puts the inspector toggle to its right.
         ToolbarItem {
             searchItem
+        }
+        // The SECOND capsule split (2026-12-08): the toggle moves to the
+        // detail section's trailing `.primaryAction` slot, but must not join
+        // the search field's glass capsule on the way there.
+        ToolbarSpacer(.fixed)
+        ToolbarItem(placement: .primaryAction) {
+            inspectorToggleButton
         }
     }
 
@@ -849,10 +869,11 @@ struct GraphView: View {
     /// FR-7 search as a standard toolbar text field (the spec requires the
     /// matching/dimming BEHAVIOR — model-side and tested — not a
     /// `.searchable` window field). The 170pt frame is FIXED (M2.9:
-    /// `.frame(width:)` pins ideal+min+max — not merely a maxWidth) and the
-    /// `ToolbarSpacer(.fixed)` upstream ends the shared Liquid Glass capsule
-    /// so the field's glass background contains ONLY the field — both were
-    /// implicated in the neighbors-inside-the-search-box report.
+    /// `.frame(width:)` pins ideal+min+max — not merely a maxWidth). Fixed
+    /// `ToolbarSpacer`s on BOTH sides keep its glass capsule pure: upstream
+    /// from the recenter/filter actions (M2.9's "buttons inside the search
+    /// box" conviction), and downstream from the inspector toggle after the
+    /// 2026-12-08 trailing-layout directive.
     ///
     /// M2.10 STYLING (the off-center, overly-opaque placeholder report): the
     /// field no longer forces `.roundedBorder` — that style is DEPRECATED on
@@ -922,8 +943,12 @@ struct GraphView: View {
         .modifier(measuredWidth(id: "recenter"))
     }
 
-    /// Inspector toggle (moved out of the in-content trailing overlay — the
-    /// overlap the live user reported; the toolbar spaces it from Recenter).
+    /// Inspector toggle at the detail section's trailing edge (2026-12-08
+    /// user directive — it used to share Recenter's capsule; it now sits
+    /// where the pop-out's section begins when the panel is open, one slot
+    /// left of the pop-out itself). It stays in the MAIN toolbar because it
+    /// is also the OPEN affordance. The stable AX id and measured width are
+    /// load-bearing (the toggle gate + M2.10 collapse math).
     private var inspectorToggleButton: some View {
         Button {
             model.inspectorPresented.toggle()

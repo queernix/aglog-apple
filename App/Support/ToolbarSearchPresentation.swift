@@ -36,7 +36,9 @@ enum GraphToolbarMetrics {
     /// excludes its slot's padding — this converts content width to slot
     /// width; deliberately generous so the threshold errs narrow).
     static let itemSlotPadding: CGFloat = 24
-    /// The `ToolbarSpacer(.fixed)` capsule split upstream of the search item.
+    /// One `ToolbarSpacer(.fixed)` capsule split's width. The 2026-12-08
+    /// layout has TWO: upstream of search (M2.9) and between search and the
+    /// trailing inspector toggle.
     static let fixedSpacerWidth: CGFloat = 16
     /// Capsule edge padding + inter-item spacing across the section.
     static let sectionEdgePadding: CGFloat = 42
@@ -50,14 +52,15 @@ enum GraphToolbarMetrics {
 
     /// The toolbar width at which the expanded search field just fits:
     /// picker + every flexible item (content + slot padding) + field +
-    /// spacer + section padding. Unmeasured items use the fallback
-    /// estimate, so the value only ever errs WIDE (collapse early, safe).
+    /// TWO fixed spacers (recenter→search and search→toggle, 2026-12-08) +
+    /// section padding. Unmeasured items use the fallback estimate, so the
+    /// value only ever errs WIDE (collapse early, safe).
     static func feasibleToolbarWidth(itemWidths: [CGFloat]) -> CGFloat {
         let measured = itemWidths.reduce(0, +) + CGFloat(itemWidths.count) * itemSlotPadding
         let unmeasured = CGFloat(max(flexibleItemCount - itemWidths.count, 0))
             * (flexibleItemFallbackWidth + itemSlotPadding)
         return timeWindowPickerWidth + measured + unmeasured
-            + searchFieldWidth + fixedSpacerWidth + sectionEdgePadding
+            + searchFieldWidth + 2 * fixedSpacerWidth + sectionEdgePadding
     }
 
     /// The sidebar's width budget in the minimum-window derivation (its
