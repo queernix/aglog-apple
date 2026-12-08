@@ -398,9 +398,19 @@ private struct DocumentPresentationBuilder {
             ])))
         }
 
-        let identities = (document.identities ?? index.node(document.id)?.identities ?? []).map {
-            DocumentPresentation.IdentityItem(handle: $0.handle, context: $0.context)
-        }
+        // `/graph` materializes `{handle, context}` identity objects, while
+        // `/doc` may carry only raw `IdentityEntry/...` references. Prefer the
+        // graph node's materialized identities; never render a reference id as
+        // a handle (empty handle == reference-only entry).
+        let graphIdentities = (index.node(document.id)?.identities ?? [])
+            .filter { !$0.handle.isEmpty }
+        let documentIdentities = (document.identities ?? [])
+            .filter { !$0.handle.isEmpty }
+        let sourceIdentities = graphIdentities.isEmpty
+            ? documentIdentities
+            : graphIdentities
+        let identities = sourceIdentities
+            .map { DocumentPresentation.IdentityItem(handle: $0.handle, context: $0.context) }
         if !identities.isEmpty {
             sections.append(.init(
                 id: "actor.identities",

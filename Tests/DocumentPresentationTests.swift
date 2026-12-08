@@ -297,8 +297,10 @@ struct DocumentPresentationTests {
         guard case .badges(let type) = try section(p, "actor.type").content else { Issue.record("type"); return }
         #expect(type.map(\.value) == ["agent"])
         guard case .identities(let identities) = try section(p, "actor.identities").content else { Issue.record("identities"); return }
-        #expect(identities.map(\.handle) == ["glm", "hermes"])
-        #expect(identities.map(\.context) == ["model", nil])
+        // The graph node carries the materialized identity, so it wins over
+        // the document's richer list (graph-first inspector precedence).
+        #expect(identities.map(\.handle) == ["glm"])
+        #expect(identities.map(\.context) == ["model"])
         let groups = try references(p)
         #expect(try group(groups, "Operated by").map(\.targetID) == ["Actor/jamie"])
         #expect(try group(groups, "Operates").map(\.targetID) == ["Actor/agent"])

@@ -150,16 +150,38 @@ public enum LinkRel: String, Decodable, Encodable, Hashable, Sendable, CaseItera
 
 /// One Actor identity handle (migration 006). `IdentityEntry` is a value
 /// embedded in an Actor node/document, never a node type of its own.
+///
+/// `/graph` materializes the embedded `{handle, context}` object, but `/doc`
+/// returns the raw `IdentityEntry/...` reference ids. The string form decodes
+/// as a reference-only entry (empty handle) rather than failing the whole
+/// document; callers must not render that reference as a display handle.
 public struct ActorIdentity: Decodable, Hashable, Sendable {
     private let _handle: String
     private let _context: String?
+    private let _reference: String?
 
     public var handle: String { _handle }
     public var context: String? { _context }
+    /// Raw `IdentityEntry/...` id when the payload carries the unmaterialized
+    /// string form; nil for the keyed `{handle, context}` object form.
+    public var reference: String? { _reference }
 
     private enum CodingKeys: String, CodingKey {
         case _handle = "handle"
         case _context = "context"
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let container = try? decoder.container(keyedBy: CodingKeys.self),
+           let handle = try? container.decode(String.self, forKey: ._handle) {
+            _handle = handle
+            _context = try? container.decodeIfPresent(String.self, forKey: ._context)
+            _reference = nil
+            return
+        }
+        _handle = ""
+        _context = nil
+        _reference = try decoder.singleValueContainer().decode(String.self)
     }
 }
 
