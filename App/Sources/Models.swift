@@ -148,19 +148,88 @@ public enum LinkRel: String, Decodable, Encodable, Hashable, Sendable, CaseItera
     case operatedBy = "operated_by"
 }
 
+/// One Actor identity handle (migration 006). `IdentityEntry` is a value
+/// embedded in an Actor node/document, never a node type of its own.
+public struct ActorIdentity: Decodable, Hashable, Sendable {
+    private let _handle: String
+    private let _context: String?
+
+    public var handle: String { _handle }
+    public var context: String? { _context }
+
+    private enum CodingKeys: String, CodingKey {
+        case _handle = "handle"
+        case _context = "context"
+    }
+}
+
+/// One Project name-history entry (migration 005). `/doc` and `/projects`
+/// materialize the embedded `{name, valid_from, valid_to}` object; older
+/// `/timeline` payloads carry only the entry id, so the string form decodes
+/// as a name-only entry rather than failing the whole document.
+public struct ProjectNameEntry: Decodable, Hashable, Sendable {
+    private let _name: String
+    private let _validFrom: String?
+    private let _validTo: String?
+
+    public var name: String { _name }
+    public var validFrom: String? { _validFrom }
+    public var validTo: String? { _validTo }
+
+    private enum CodingKeys: String, CodingKey {
+        case _name = "name"
+        case _validFrom = "valid_from"
+        case _validTo = "valid_to"
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let container = try? decoder.container(keyedBy: CodingKeys.self),
+           let name = try? container.decode(String.self, forKey: ._name) {
+            _name = name
+            _validFrom = try? container.decodeIfPresent(String.self, forKey: ._validFrom)
+            _validTo = try? container.decodeIfPresent(String.self, forKey: ._validTo)
+            return
+        }
+        _name = try decoder.singleValueContainer().decode(String.self)
+        _validFrom = nil
+        _validTo = nil
+    }
+}
+
 public struct GraphNode: Decodable, Hashable, Sendable {
     private let _id: String
     private let _type: NodeType
     private let _label: String
+    // Additive display/derivation metadata. The normative /graph payload
+    // guarantees only id/type/label; tolerant optionals let the inspector
+    // use the richer node shape when a server emits it.
+    private let _at: String?
+    private let _kind: String?
+    private let _summary: String?
+    private let _session: String?
+    private let _identities: [ActorIdentity]?
+    private let _operatedBy: String?
 
     public var id: String { _id }
     public var type: NodeType { _type }
     public var label: String { _label }
+    public var at: String? { _at }
+    public var kind: String? { _kind }
+    public var summary: String? { _summary }
+    public var session: String? { _session }
+    public var identities: [ActorIdentity]? { _identities }
+    public var operatedBy: String? { _operatedBy }
 
     private enum CodingKeys: String, CodingKey {
         case _id = "id"
         case _type = "type"
         case _label = "label"
+        case _at = "at"
+        case _kind = "kind"
+        case _summary = "summary"
+        case _session = "session"
+        case _identities = "identities"
+        case _operatedBy = "operated_by"
     }
 }
 
@@ -253,6 +322,9 @@ public struct AglogDocument: Decodable, Hashable, Sendable {
     private let _parent: String?
     private let _outcome: String?
     private let _commit: String?
+    private let _identities: [ActorIdentity]?
+    private let _operatedBy: String?
+    private let _names: [ProjectNameEntry]?
 
     public var id: String { _id }
     public var type: String { _type }
@@ -289,6 +361,13 @@ public struct AglogDocument: Decodable, Hashable, Sendable {
     public var parent: String? { _parent }
     public var outcome: String? { _outcome }
     public var commit: String? { _commit }
+    /// Actor-only migration-006 fields. `identities` is omitted entirely
+    /// when the actor has no handles; `operated_by` is the owner reference.
+    public var identities: [ActorIdentity]? { _identities }
+    public var operatedBy: String? { _operatedBy }
+    /// Project-only migration-005 materialized name history. Tolerates the
+    /// older id-only shape so shared timeline fixtures keep decoding.
+    public var names: [ProjectNameEntry]? { _names }
 
     private enum CodingKeys: String, CodingKey {
         case _id = "@id"
@@ -326,6 +405,9 @@ public struct AglogDocument: Decodable, Hashable, Sendable {
         case _parent = "parent"
         case _outcome = "outcome"
         case _commit = "commit"
+        case _identities = "identities"
+        case _operatedBy = "operated_by"
+        case _names = "names"
     }
 }
 

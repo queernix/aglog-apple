@@ -531,7 +531,7 @@ struct ContentView: View {
             // button inside the already-torn-off window would be nonsense.
             VStack(spacing: 0) {
                 inspectorPanelHeader
-                InspectorView(model: inspectorModel, rootID: model.selection)
+                InspectorView(model: inspectorModel, rootID: model.selection, graph: graphModel.payload)
             }
             // THE SECTION CLAIM — A MINIMAL PERMANENT HIDDEN ITEM
             // (2026-12-08, the 67324cd mechanism restored). The ONE

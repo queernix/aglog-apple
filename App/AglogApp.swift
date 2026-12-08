@@ -259,7 +259,7 @@ private struct InspectorPanelView: View {
 
     var body: some View {
         @Bindable var model = graphModel
-        InspectorView(model: inspectorModel, rootID: model.selection)
+        InspectorView(model: inspectorModel, rootID: model.selection, graph: graphModel.payload)
             .frame(minWidth: 280, idealWidth: 340, minHeight: 320)
             .accessibilityIdentifier("inspector.popout")
             .background(InspectorPanelWindowConfigurator())

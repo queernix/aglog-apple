@@ -13,6 +13,12 @@ struct InspectorView: View {
 
     let model: InspectorModel
     let rootID: String?
+    /// The already-loaded `/graph` payload. Cross-reference labels and the
+    /// graph-derived type sections (Session activities, Concept mentions,
+    /// Actor sessions, Project/Repository rollups) read this value; no new
+    /// endpoint or fetch is introduced. Nil is valid: ids fall back to
+    /// their raw form and graph-only sections stay absent.
+    var graph: GraphPayload? = nil
 
     var body: some View {
         Group {
@@ -67,13 +73,22 @@ struct InspectorView: View {
     @ViewBuilder
     private var populatedContent: some View {
         if let entry = model.current {
+            let presentation = DocumentPresentation.make(document: entry.document, graph: graph)
             Form {
-                identitySection(entry.document)
+                identitySection(entry.document, presentation: presentation)
                 if model.canGoBack {
                     breadcrumbSection
                 }
-                fieldsSection(entry.document)
-                referencesSection(entry.document)
+                if presentation.isKnownType {
+                    DocumentTypeDetailView(presentation: presentation) { target in
+                        Task { await model.drill(to: target) }
+                    }
+                } else {
+                    // Additive schema safety: unknown/future @type values
+                    // keep the exact pre-type-aware rendering.
+                    fieldsSection(entry.document)
+                    referencesSection(entry.document)
+                }
                 telemetrySection(entry.document)
                 exportSection(entry)
             }
@@ -84,15 +99,42 @@ struct InspectorView: View {
         }
     }
 
-    private func identitySection(_ document: AglogDocument) -> some View {
+    private func identitySection(
+        _ document: AglogDocument,
+        presentation: DocumentPresentation
+    ) -> some View {
         Section {
-            LabeledContent("Type", value: document.type)
-            LabeledContent("ID") {
-                Text(document.id)
-                    .font(.system(.caption, design: .monospaced))
+            VStack(alignment: .leading, spacing: 8) {
+                Text(presentation.title)
+                    .font(.headline)
+                    .multilineTextAlignment(.leading)
                     .textSelection(.enabled)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("inspector.identity.title")
+
+                LabeledContent("Type") {
+                    if let type = presentation.nodeType {
+                        Label(presentation.typeTitle, systemImage: NodeTypeIcon.symbol(for: type))
+                            .foregroundStyle(NodeTypeColor.color(for: type))
+                            .accessibilityIdentifier("inspector.identity.type")
+                    } else {
+                        Label(presentation.typeTitle, systemImage: "doc.text")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("inspector.identity.type")
+                    }
+                }
+
+                LabeledContent("ID") {
+                    Text(document.id)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("inspector.identity.id")
+                }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("inspector.identity")
         } header: {
             Label("Document", systemImage: "doc.text")
         }

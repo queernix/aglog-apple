@@ -857,6 +857,59 @@ final class AglogUITests: XCTestCase {
         )
     }
 
+    // MARK: - Type-aware inspector rendering (T2/T3 shared component)
+
+    /// FR-2's study surface renders the SELECTED NODE'S TYPE, not a generic
+    /// field dump. The Activity fixture in the live corpus has a summary,
+    /// so the type-specific sections must appear through the same
+    /// accessibility contract every VM gate uses. The pop-out panel hosts
+    /// this same `InspectorView`; the docked assertion covers the shared
+    /// component, while `testShowInspectorAsPanelOpensPopOutWindow` keeps
+    /// the Tier-3 geometry gate.
+    func testDockedInspectorRendersActivityTypeSections() throws {
+        let token = try String(contentsOf: Self.tokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        app.launch()
+        try connectViaSettings(token: token)
+        let canvas = app.descendants(matching: .any)["graph.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30), "graph canvas must exist")
+
+        let activityPredicate = NSPredicate(format: "label CONTAINS %@", ", Activity")
+        let activityButton = canvas.descendants(matching: .button)
+            .matching(activityPredicate)
+            .firstMatch
+        guard activityButton.waitForExistence(timeout: 30) else {
+            throw XCTSkip("the loaded graph has no Activity node to inspect")
+        }
+        activityButton.press(forDuration: 0.3)
+
+        let escalate = app.buttons["quicklook.openInInspector"]
+        XCTAssertTrue(escalate.waitForExistence(timeout: 10), "the Activity must quick-look first")
+        escalate.press(forDuration: 0.3)
+
+        let inspector = app.descendants(matching: .any)["inspector.panel"]
+        XCTAssertTrue(inspector.waitForExistence(timeout: 10), "escalation must present the docked inspector")
+
+        // Enriched identity + the type-specific Activity sections. These
+        // identifiers are the renderer's stable UI-test contract.
+        XCTAssertTrue(
+            app.descendants(matching: .any)["inspector.identity"].waitForExistence(timeout: 5),
+            "the identity section must render"
+        )
+        XCTAssertTrue(
+            app.descendants(matching: .any)["inspector.identity.type"].exists,
+            "the identity type row must carry the node type"
+        )
+        for section in ["inspector.section.activity.kind",
+                        "inspector.section.activity.summary",
+                        "inspector.section.activity.references"] {
+            XCTAssertTrue(
+                app.descendants(matching: .any)[section].waitForExistence(timeout: 5),
+                "Activity inspector must expose \(section)"
+            )
+        }
+    }
+
     // MARK: - M3: Timeline + Knowledge (FR-8/FR-11 surfaces)
 
     /// M3 render gates: the sidebar's Timeline destination switches to the
