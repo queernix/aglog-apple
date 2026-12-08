@@ -111,13 +111,11 @@ struct GraphModelM26Tests {
         )
     }
 
+    /// THIS test's trace lines only — its task-local sink keeps sibling
+    /// suites (parallel, same process) out of the marker window. The launch
+    /// filter remains as cross-process defense in depth.
     private func traceLines() -> [String] {
-        let text = (try? String(contentsOf: URL(fileURLWithPath: AglogTrace.logPath), encoding: .utf8)) ?? ""
-        // Launch-scoped (2026-12-03 round two): the shared append-only log is
-        // written by every Aglog process (the GUI app-under-test included);
-        // the `launch=` id on every line makes this read ours alone.
-        return text.split(separator: "\n").map(String.init)
-            .filter { $0.contains("launch=\(AglogTrace.launchID) ") }
+        TraceTestSupport.lines()
     }
 
     // MARK: - Semantic grouping (M2.6 enable)
@@ -406,33 +404,35 @@ struct GraphModelM26Tests {
     }
 
     @Test func groupingEpochTraceHonestlyRecordsTheUnchangedViewport() async throws {
-        // The instrumentation gate (M2.8 discipline): a grouping epoch must
-        // show NO silent fit — the `grouping_epoch` line between our markers
-        // carries the viewport unchanged, and no fit mutation happened.
-        let model = await loadedModel()
-        model.setZoomScale(2)
-        let viewportBefore = model.viewport
-        let startMarker = "m26_fill_start_\(UUID().uuidString.prefix(8))"
-        let endMarker = "m26_fill_end_\(UUID().uuidString.prefix(8))"
-        let beforeSeq = traceLines().count
+        try await TraceTestSupport.withIsolatedTrace {
+            // The instrumentation gate (M2.8 discipline): a grouping epoch must
+            // show NO silent fit — the `grouping_epoch` line between our markers
+            // carries the viewport unchanged, and no fit mutation happened.
+            let model = await loadedModel()
+            model.setZoomScale(2)
+            let viewportBefore = model.viewport
+            let startMarker = "m26_fill_start_\(UUID().uuidString.prefix(8))"
+            let endMarker = "m26_fill_end_\(UUID().uuidString.prefix(8))"
+            let beforeCount = traceLines().count
 
-        AglogTrace.event(startMarker)
-        await model.setGrouping(.kind)
-        AglogTrace.event(endMarker)
+            AglogTrace.event(startMarker)
+            await model.setGrouping(.kind)
+            AglogTrace.event(endMarker)
 
-        // Model-level truth first: the viewport never moved.
-        #expect(model.viewport == viewportBefore)
+            // Model-level truth first: the viewport never moved.
+            #expect(model.viewport == viewportBefore)
 
-        // Trace-level honesty: the grouping_epoch line exists between the
-        // markers and records the SAME viewport (the no-fit proof).
-        let lines = Array(traceLines().dropFirst(beforeSeq))
-        let start = try #require(lines.firstIndex { $0.contains(startMarker) })
-        let end = try #require(lines.firstIndex { $0.contains(endMarker) })
-        let scoped = lines[start...end]
-        let epochLine = try #require(scoped.last { $0.contains("ev=grouping_epoch") })
-        #expect(epochLine.contains("mode=Kind"))
-        #expect(epochLine.contains("viewport=\(AglogTrace.vp(viewportBefore))"),
-                "the epoch line must carry the unchanged viewport: \(epochLine)")
+            // Trace-level honesty: the grouping_epoch line exists between the
+            // markers and records the SAME viewport (the no-fit proof).
+            let lines = Array(traceLines().dropFirst(beforeCount))
+            let start = try #require(lines.firstIndex { $0.contains(startMarker) })
+            let end = try #require(lines.firstIndex { $0.contains(endMarker) })
+            let scoped = lines[start...end]
+            let epochLine = try #require(scoped.last { $0.contains("ev=grouping_epoch") })
+            #expect(epochLine.contains("mode=Kind"))
+            #expect(epochLine.contains("viewport=\(AglogTrace.vp(viewportBefore))"),
+                    "the epoch line must carry the unchanged viewport: \(epochLine)")
+        }
     }
 
     // MARK: - Helpers

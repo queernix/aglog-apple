@@ -26,6 +26,11 @@ import CoreGraphics
 /// auto-fit — a legitimate `ev=viewport src=fit` — tripped the unit suite's
 /// cross-process-unaware "no silent fit" window).
 ///
+/// A launch id is only process-wide, though: Swift Testing runs suites in
+/// parallel inside one test process, so trace-reading unit tests must ALSO
+/// install a per-test task-local sink (`withTestLogPath`) to keep sibling
+/// tests' events out of their marker windows.
+///
 /// Events:
 /// - `launch`            — bundle identity proof (which binary produced the log)
 /// - `connect_pressed`   — the discrete Connect action (the settings.connect
@@ -122,44 +127,87 @@ enum AglogTrace {
     }()
 
     #if DEBUG
+    /// Per-test trace destination. Swift Testing runs suites in parallel in
+    /// ONE process, so `launchID` alone cannot isolate a test's marker window
+    /// from sibling tests. A task-local path gives each trace-reading test its
+    /// own sink WITHOUT serializing the suite; structured child tasks inherit
+    /// it, and concurrent test tasks keep distinct values.
+    @TaskLocal private static var testLogPath: String?
+
+    /// The destination for the CURRENT task: its test sink, or the normal
+    /// launch-argument/default path.
+    static var currentLogPath: String { testLogPath ?? logPath }
+
+    /// Run `operation` with every trace write routed to `path`. Test-only:
+    /// release builds compile the trace writer to no-ops.
+    static func withTestLogPath<T>(_ path: String, operation: () throws -> T) rethrows -> T {
+        defer { store.close(path: path) }
+        return try $testLogPath.withValue(path, operation: operation)
+    }
+
+    /// Async form for Swift Testing tests (and their structured children).
+    /// `nonsending` keeps the closure in the caller's isolation domain (the
+    /// tests are MainActor-isolated) instead of sending a non-Sendable
+    /// closure to the concurrent executor.
+    nonisolated(nonsending) static func withTestLogPath<T>(_ path: String, operation: () async throws -> T) async rethrows -> T {
+        defer { store.close(path: path) }
+        return try await $testLogPath.withValue(path) {
+            try await operation()
+        }
+    }
+    #else
+    static var currentLogPath: String { logPath }
+    #endif
+
+    #if DEBUG
     /// All trace state behind one lock (Swift 6: no nonisolated mutable
     /// globals). One serialized write per event line — cheap by design.
     private static let store: TraceStore = TraceStore()
     private final class TraceStore: @unchecked Sendable {
         private let lock = NSLock()
-        private var handle: FileHandle?
+        private var handles: [String: FileHandle] = [:]
         private var sequence = 0
-        private var lastFrames: [String: CGRect] = [:]
+        private var lastFrames: [String: [String: CGRect]] = [:]
 
-        private func openHandle() -> FileHandle? {
-            if let handle { return handle }
+        private func openHandle(for path: String) -> FileHandle? {
+            if let handle = handles[path] { return handle }
             // The parent directory may not exist yet (a UI test's temp path
             // is normal, but the Logs dir can be missing on a fresh home).
-            let directory = (logPath as NSString).deletingLastPathComponent
+            let directory = (path as NSString).deletingLastPathComponent
             try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
             // EMPIRICAL (macOS 26 Foundation): `createFile(atPath:contents:)`
             // on an EXISTING file returns true and TRUNCATES it to empty —
             // so it may only ever run when the file is absent, or every new
             // process would erase the user's accumulated trace.
-            if !FileManager.default.fileExists(atPath: logPath) {
-                guard FileManager.default.createFile(atPath: logPath, contents: nil) else { return nil }
+            if !FileManager.default.fileExists(atPath: path) {
+                guard FileManager.default.createFile(atPath: path, contents: nil) else { return nil }
             }
-            guard let new = FileHandle(forWritingAtPath: logPath) else { return nil }
-            try? new.seekToEnd()
-            handle = new
+            guard let new = FileHandle(forWritingAtPath: path) else { return nil }
+            _ = try? new.seekToEnd()
+            handles[path] = new
             return new
         }
 
-        func write(_ line: String) {
+        func write(_ line: String, to path: String) {
             lock.lock()
             defer { lock.unlock() }
-            if let handle = openHandle() {
+            if let handle = openHandle(for: path) {
                 try? handle.write(contentsOf: Data(line.utf8))
             }
         }
 
+        /// Close a test sink when its task-local scope ends (the default log
+        /// stays open for the process lifetime, exactly as before).
+        func close(path: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            try? handles[path]?.close()
+            handles[path] = nil
+        }
+
         /// One structured event line (sequence + timestamp assigned here).
         func append(event name: String, _ fields: [String]) {
+            let path = AglogTrace.currentLogPath
             lock.lock()
             sequence += 1
             let seq = sequence
@@ -167,21 +215,24 @@ enum AglogTrace {
             let line = "aglog seq=\(seq) t=\(Int(Date().timeIntervalSince1970 * 1000)) launch=\(AglogTrace.launchID) ev=\(name)"
                 + (fields.isEmpty ? "" : " " + fields.joined(separator: " "))
                 + "\n"
-            write(line)
+            write(line, to: path)
         }
 
-        /// A geometry snapshot, deduplicated per id (only CHANGES are logged).
+        /// A geometry snapshot, deduplicated per id within each sink (only
+        /// CHANGES land).
         func appendFrame(id: String, frame: CGRect) {
+            let path = AglogTrace.currentLogPath
             lock.lock()
-            if lastFrames[id] == frame {
+            if lastFrames[path]?[id] == frame {
                 lock.unlock()
                 return
             }
-            lastFrames[id] = frame
+            if lastFrames[path] == nil { lastFrames[path] = [:] }
+            lastFrames[path]?[id] = frame
             sequence += 1
             let seq = sequence
             lock.unlock()
-            write("aglog seq=\(seq) t=\(Int(Date().timeIntervalSince1970 * 1000)) launch=\(AglogTrace.launchID) ev=frame id=\(id) rect=\(Self.rect(frame))\n")
+            write("aglog seq=\(seq) t=\(Int(Date().timeIntervalSince1970 * 1000)) launch=\(AglogTrace.launchID) ev=frame id=\(id) rect=\(Self.rect(frame))\n", to: path)
         }
 
         private static func rect(_ r: CGRect) -> String {

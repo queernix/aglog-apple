@@ -135,21 +135,16 @@ struct DistributionMethodTests {
         )
     }
 
-    /// THIS PROCESS's trace lines only. The log is append-only and shared
-    /// across processes by design (a GUI app-under-test writes the same
-    /// file); every line carries `launch=<id>` (AglogTrace.launchID), so the
-    /// marker windows below can never be polluted by a sibling process's
-    /// lines — the round-two conviction was exactly that: the GUI
-    /// app-under-test's legitimate launch auto-fit (`ev=viewport src=fit`)
-    /// landed inside the unit test's window and read as a silent fit.
+    /// THIS test's trace lines only. Each trace-reading test installs its own
+    /// task-local sink (`TraceTestSupport.withIsolatedTrace`), so sibling
+    /// tests running in parallel in this process cannot interleave their
+    /// events into the marker window. The launch filter remains as a second
+    /// line of defense against another process sharing the same file.
     private func traceLines() -> [String] {
-        let text = (try? String(contentsOf: URL(fileURLWithPath: AglogTrace.logPath), encoding: .utf8)) ?? ""
-        return text.split(separator: "\n").map(String.init)
-            .filter { $0.contains("launch=\(AglogTrace.launchID) ") }
+        TraceTestSupport.lines()
     }
 
-    /// The grouping_epoch lines between two unique trace markers (parallel
-    /// suites interleave — markers scope the read).
+    /// The grouping_epoch lines between two unique trace markers.
     private func scopedEpochLines(startMarker: String, endMarker: String) throws -> [String] {
         let lines = traceLines()
         let start = try #require(lines.lastIndex { $0.contains(startMarker) })
@@ -492,79 +487,81 @@ struct DistributionMethodTests {
     }
 
     @Test func refitIsAnHonestNoOpWithoutAPayload() async throws {
-        // No payload → nothing to refit: the model path no-ops and traces
-        // nothing (the menu item disables on the same rule).
-        let (nodes, links) = try DensityMatchedGraph.groupedWireGraph()
-        let service = DistributionStubService(nodes: nodes, links: links)
-        let model = GraphModel(service: { service })
-        #expect(model.payload == nil)
-        let startMarker = "m211_refitnop_start_\(UUID().uuidString.prefix(8))"
-        let endMarker = "m211_refitnop_end_\(UUID().uuidString.prefix(8))"
+        try TraceTestSupport.withIsolatedTrace {
+            // No payload → nothing to refit: the model path no-ops and traces
+            // nothing (the menu item disables on the same rule).
+            let (nodes, links) = try DensityMatchedGraph.groupedWireGraph()
+            let service = DistributionStubService(nodes: nodes, links: links)
+            let model = GraphModel(service: { service })
+            #expect(model.payload == nil)
+            let startMarker = "m211_refitnop_start_\(UUID().uuidString.prefix(8))"
+            let endMarker = "m211_refitnop_end_\(UUID().uuidString.prefix(8))"
 
-        AglogTrace.event(startMarker)
-        model.refitDistribution()
-        AglogTrace.event(endMarker)
+            AglogTrace.event(startMarker)
+            model.refitDistribution()
+            AglogTrace.event(endMarker)
 
-        let lines = traceLines()
-        let start = try #require(lines.lastIndex { $0.contains(startMarker) })
-        let end = try #require(lines.lastIndex { $0.contains(endMarker) })
-        let scoped = Array(lines[(start + 1)..<end])
-        #expect(!scoped.contains { $0.contains("grouping_epoch") }, "no payload → no refit epoch")
-        #expect(!scoped.contains { $0.contains("ev=viewport") }, "no payload → no viewport mutation")
+            let lines = traceLines()
+            let start = try #require(lines.lastIndex { $0.contains(startMarker) })
+            let end = try #require(lines.lastIndex { $0.contains(endMarker) })
+            let scoped = Array(lines[(start + 1)..<end])
+            #expect(!scoped.contains { $0.contains("grouping_epoch") }, "no payload → no refit epoch")
+            #expect(!scoped.contains { $0.contains("ev=viewport") }, "no payload → no viewport mutation")
+        }
     }
 
     @Test func traceFieldsRecordMethodSourceAndAutoPick() async throws {
-        // TRACE HONESTY (the M2.8 discipline): the grouping_epoch line
-        // carries the distribution fields — `dist=` the resolved method,
-        // `pick=` the Auto winner (Auto only), `src=` the source path —
-        // and NO viewport mutation ever rides any of these paths.
-        let model = try await densityModel(canvas: CGSize(width: 1000, height: 800))
-        let marker = "m211_trace_\(UUID().uuidString.prefix(8))"
-        let startMarker = marker + "_start"
-        let endMarker = marker + "_end"
+        try await TraceTestSupport.withIsolatedTrace {
+            // TRACE HONESTY (the M2.8 discipline): the grouping_epoch line
+            // carries the distribution fields — `dist=` the resolved method,
+            // `pick=` the Auto winner (Auto only), `src=` the source path —
+            // and NO viewport mutation ever rides any of these paths.
+            let model = try await densityModel(canvas: CGSize(width: 1000, height: 800))
+            let marker = "m211_trace_\(UUID().uuidString.prefix(8))"
+            let startMarker = marker + "_start"
+            let endMarker = marker + "_end"
 
-        AglogTrace.event(startMarker)
-        await model.setGrouping(.project)
-        await model.setDistributionMethod(.auto)
-        model.setZoomScale(0.6)
-        model.refitDistribution()
-        AglogTrace.event(endMarker)
+            AglogTrace.event(startMarker)
+            await model.setGrouping(.project)
+            await model.setDistributionMethod(.auto)
+            model.setZoomScale(0.6)
+            model.refitDistribution()
+            AglogTrace.event(endMarker)
 
-        let epochs = try scopedEpochLines(startMarker: startMarker, endMarker: endMarker)
-        // Launch-scoped since round two: `traceLines()` filters to THIS
-        // process's `launch=` id, so the window contains only OUR events —
-        // the exact-shape FINDS below additionally tolerate any within-run
-        // reordering (no count is asserted; interleaved suites are no longer
-        // possible by construction).
+            let epochs = try scopedEpochLines(startMarker: startMarker, endMarker: endMarker)
+            // This test's sink is task-local: sibling suites running in
+            // parallel cannot land events inside this marker window, and the
+            // exact-shape FINDS below stay strict (no count tolerance).
 
-        // The grouping epoch: the default method, the automatic source.
-        let groupingLine = try #require(epochs.first {
-            $0.contains("src=grouping") && $0.contains("mode=Project")
-                && $0.contains("dist=strict-bands") && !$0.contains("pick=")
-        })
-        #expect(groupingLine.contains("dist=strict-bands"), "the default method rides the epoch line")
-        #expect(!groupingLine.contains("pick="), "pick= rides Auto lines only")
+            // The grouping epoch: the default method, the automatic source.
+            let groupingLine = try #require(epochs.first {
+                $0.contains("src=grouping") && $0.contains("mode=Project")
+                    && $0.contains("dist=strict-bands") && !$0.contains("pick=")
+            })
+            #expect(groupingLine.contains("dist=strict-bands"), "the default method rides the epoch line")
+            #expect(!groupingLine.contains("pick="), "pick= rides Auto lines only")
 
-        // The Auto method change: selector=auto, the per-payload resolution
-        // is auditable in `pick=`.
-        let autoLine = try #require(epochs.first { $0.contains("dist=auto") })
-        #expect(autoLine.contains("pick=strict-bands"), "the chosen method must be trace-logged: \(autoLine)")
-        #expect(autoLine.contains("src=grouping"), "the method-change re-group is the automatic path")
+            // The Auto method change: selector=auto, the per-payload resolution
+            // is auditable in `pick=`.
+            let autoLine = try #require(epochs.first { $0.contains("dist=auto") })
+            #expect(autoLine.contains("pick=strict-bands"), "the chosen method must be trace-logged: \(autoLine)")
+            #expect(autoLine.contains("src=grouping"), "the method-change re-group is the automatic path")
 
-        // The refit: an EXPLICIT user action — its own source tag, the
-        // same dist/pick fields, and the viewport unchanged in the line.
-        let refitLine = try #require(epochs.first { $0.contains("src=control-refit") && $0.contains("dist=auto") })
-        #expect(refitLine.contains("dist=auto"), "the refit line carries the current method")
-        #expect(refitLine.contains("pick=strict-bands"), "the refit line carries the Auto resolution")
-        #expect(refitLine.contains("viewport=\(AglogTrace.vp(model.viewport))"), "the refit line must carry the unchanged viewport")
+            // The refit: an EXPLICIT user action — its own source tag, the
+            // same dist/pick fields, and the viewport unchanged in the line.
+            let refitLine = try #require(epochs.first { $0.contains("src=control-refit") && $0.contains("dist=auto") })
+            #expect(refitLine.contains("dist=auto"), "the refit line carries the current method")
+            #expect(refitLine.contains("pick=strict-bands"), "the refit line carries the Auto resolution")
+            #expect(refitLine.contains("viewport=\(AglogTrace.vp(model.viewport))"), "the refit line must carry the unchanged viewport")
 
-        // And no fit mutation anywhere in scope — ⌘0 stays the scale-reset.
-        let lines = traceLines()
-        let start = try #require(lines.lastIndex { $0.contains(startMarker) })
-        let end = try #require(lines.lastIndex { $0.contains(endMarker) })
-        let scoped = Array(lines[(start + 1)..<end])
-        #expect(!scoped.contains { $0.contains("ev=viewport") && $0.contains("src=fit") },
-                "no silent fit may ride a grouping epoch or refit")
+            // And no fit mutation anywhere in scope — ⌘0 stays the scale-reset.
+            let lines = traceLines()
+            let start = try #require(lines.lastIndex { $0.contains(startMarker) })
+            let end = try #require(lines.lastIndex { $0.contains(endMarker) })
+            let scoped = Array(lines[(start + 1)..<end])
+            #expect(!scoped.contains { $0.contains("ev=viewport") && $0.contains("src=fit") },
+                    "no silent fit may ride a grouping epoch or refit")
+        }
     }
 
     // MARK: - Persistence (AppConfig)

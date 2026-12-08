@@ -237,25 +237,25 @@ struct SemanticFillViewTests {
     }
 
     @Test func semanticEpochTraceRecordsTheAspect() async throws {
-        // The user's re-check grep: the grouping_epoch line carries the
-        // aspect the arrangement used (auditable end to end).
-        let universe = LiveShapeUniverse()
-        let model = await loadedModel(universe: universe)
-        let startMarker = "sfill_start_\(UUID().uuidString.prefix(8))"
-        let endMarker = "sfill_end_\(UUID().uuidString.prefix(8))"
-        AglogTrace.event(startMarker)
-        await model.setGrouping(.semantic)
-        AglogTrace.event(endMarker)
+        try await TraceTestSupport.withIsolatedTrace {
+            // The user's re-check grep: the grouping_epoch line carries the
+            // aspect the arrangement used (auditable end to end).
+            let universe = LiveShapeUniverse()
+            let model = await loadedModel(universe: universe)
+            let startMarker = "sfill_start_\(UUID().uuidString.prefix(8))"
+            let endMarker = "sfill_end_\(UUID().uuidString.prefix(8))"
+            AglogTrace.event(startMarker)
+            await model.setGrouping(.semantic)
+            AglogTrace.event(endMarker)
 
-        let text = (try? String(contentsOf: URL(fileURLWithPath: AglogTrace.logPath), encoding: .utf8)) ?? ""
-        let lines = text.split(separator: "\n").map(String.init)
-            .filter { $0.contains("launch=\(AglogTrace.launchID) ") }
-        let start = try #require(lines.firstIndex { $0.contains(startMarker) })
-        let end = try #require(lines.firstIndex { $0.contains(endMarker) })
-        let epochLine = try #require(lines[start...end].last { $0.contains("ev=grouping_epoch") })
-        #expect(epochLine.contains("mode=Semantic"))
-        #expect(epochLine.contains("src=grouping"))
-        #expect(epochLine.contains("aspect="), "the epoch line must record the aspect: \(epochLine)")
+            let lines = TraceTestSupport.lines()
+            let start = try #require(lines.firstIndex { $0.contains(startMarker) })
+            let end = try #require(lines.firstIndex { $0.contains(endMarker) })
+            let epochLine = try #require(lines[start...end].last { $0.contains("ev=grouping_epoch") })
+            #expect(epochLine.contains("mode=Semantic"))
+            #expect(epochLine.contains("src=grouping"))
+            #expect(epochLine.contains("aspect="), "the epoch line must record the aspect: \(epochLine)")
+        }
     }
 
     // MARK: - The pure arrangement math (aspect-native mapping)
