@@ -502,19 +502,25 @@ struct ContentView: View {
             // mounted, so the item RENDERS in the closed-state main
             // toolbar, trailing of the detail items — the platform's
             // standard behavior for real inspector toolbar content,
-            // REPORTED to the user rather than hacked around (the
-            // 2026-12-03 "no button when closed" preference and this
-            // construction are in tension; the user's hardware run
-            // arbitrates). The documented one-line flip, if the user
-            // rejects the closed-state button: `.hidden(!graphModel.
-            // inspectorPresented)` on the item — a VALUE-driven hide
-            // (`ToolbarContent.hidden(Bool)`: the structure stays
-            // alive; NOT the convicted structural flip). NOT shipped:
-            // this pass ships the user's own design, uncut.
+            // reported rather than hacked around. THE USER'S VERDICT
+            // (2026-12-08, on the first clean 26.7.3 run of the
+            // construction): "the popout button has reappeared on the
+            // main toolbar while the inspector is closed" — the
+            // closed-state button is REJECTED (consistent with the
+            // 2026-12-03 "no button when closed" preference). The
+            // fix is the sanctioned VALUE-driven hide below:
+            // `.hidden(!graphModel.inspectorPresented)` — the item
+            // structure stays alive (NOT the convicted d91cd95
+            // structural flip), the section claim is irrelevant when
+            // the panel is dismissed (there is nothing to overlap),
+            // and the OPEN state keeps the REAL visible item — the
+            // claim that fixed the overlap on both 26.6.2 and the
+            // user's 26.7.3.
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     inspectorPopoutButton
                 }
+                .hidden(!graphModel.inspectorPresented)
             }
             .inspectorColumnWidth(270)
             // M2.8 evidence: the inspector panel's global frame (the
@@ -581,17 +587,16 @@ struct ContentView: View {
         // as a fact (macOS 26 keeps dismissed builder content mounted in
         // the main toolbar; no `.inspector` ToolbarPlacement case;
         // toolbarVisibility(_:for:) has no inspector section placement)
-        // — and with the pop-out as the section's REAL item that
-        // consequence is the SHIPPED closed state now, not a
-        // prediction: the button renders in the closed-state toolbar
-        // (probe capture glassprobe-visible-open0.png), documented at
-        // the item's declaration above and asserted by the toggle gate.
-        // The value-driven `hidden(Bool)` flip documented there is the
-        // sanctioned follow-up if the user rejects it; a structural
-        // `if` never comes back (the d91cd95 conviction). If the
-        // overlap itself persists on the user's hardware instead, the
-        // machinery is convicted and Construction B
-        // (NSSplitViewController) proceeds.
+        // — and with the pop-out as the section's REAL item, the
+        // dismissed-content mounting is a FACT the construction must
+        // handle (probe capture glassprobe-visible-open0.png; the
+        // user's 2026-12-08 hardware report). The handle: the
+        // value-driven `hidden(Bool)` flip, SHIPPED at the item's
+        // declaration above — the button renders only while the panel
+        // is presented, the structure never flips (the d91cd95
+        // conviction), and the toggle gate asserts both states. The
+        // OPEN-state claim — the part that fixed the overlap on 26.6.2
+        // and the user's 26.7.3 — is untouched by the hide.
         //
         // ONE ANIMATED TRANSACTION FOR THE WHOLE TOGGLE (the verified
         // mechanism, unchanged): ONE value-scoped implicit animation at

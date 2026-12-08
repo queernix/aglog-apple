@@ -1330,26 +1330,25 @@ final class AglogUITests: XCTestCase {
         let beforeClose = currentTraceSequence()
         toggle.press(forDuration: 0.3) // held press — SwiftUI toolbar button (75f1a45)
         XCTAssertTrue(inspector.waitForNonExistence(timeout: 10), "inspector panel must hide")
-        // CLOSED-state contract (2026-12-07 — flipped WITH EVIDENCE, not
-        // by preference): with the pop-out as the section's REAL item,
-        // macOS 26 keeps the DISMISSED inspector's content mounted and
-        // RENDERS the button in the closed-state main toolbar,
-        // trailing of the detail items (probe capture
-        // glassprobe-visible-open0.png; the d91cd95 user catch — the
-        // same behavior on hardware). The retired "popout ⟺ presented"
-        // contract died with the panel-chrome era; this assert pins the
-        // platform's actual rendering so a closed-state REGRESSION
-        // (the button vanishing = a structural flip sneaking back, or
-        // the item dropping from the toolbar) fails LOUDLY. The
-        // 2026-12-03 "no button when closed" preference and this
-        // construction are in tension — the user's hardware run
-        // arbitrates; the sanctioned one-line flip (value-driven
-        // `ToolbarContent.hidden(Bool)`, structure alive — NOT the
-        // convicted structural `if`) is documented at the item's
-        // declaration in ContentView.
+        // CLOSED-state contract (2026-12-07 — flipped WITH EVIDENCE;
+        // re-flipped 2026-12-08 on the user's verdict): with the
+        // pop-out as the section's REAL item, macOS 26 keeps the
+        // DISMISSED inspector's content mounted —
+        // CLOSED STATE hides the popout (the user's 2026-12-08 verdict:
+        // "the popout button has reappeared on the main toolbar while
+        // the inspector is closed" — the 2026-12-03 "no button when
+        // closed" preference, confirmed on their clean 26.7.3 run).
+        // The item is value-driven `.hidden(!inspectorPresented)` at
+        // its declaration in ContentView — the STRUCTURE stays alive
+        // (this is NOT the convicted d91cd95 structural `if`; a
+        // structure flip and a value hide look identical in the AX
+        // tree, so a structural REGRESSION fails this same assert).
+        // The claim the item exists for only matters while the panel
+        // is presented; the OPEN phase below keeps the real-item
+        // existence assert.
         XCTAssertTrue(
-            popout.waitForExistence(timeout: 5),
-            "the closed-state toolbar must still expose the pop-out item — macOS 26 keeps dismissed inspector content mounted (probe glassprobe-visible-open0.png); if it vanishes, a structural flip came back"
+            popout.waitForNonExistence(timeout: 5),
+            "the closed-state toolbar must NOT expose the pop-out item — the user's 2026-12-08 verdict: the value-driven .hidden(!inspectorPresented) hides it; if it reappears, the flip broke or a structural toolbar change regressed"
         )
         XCTAssertTrue(
             reopen.waitForNonExistence(timeout: 5),
