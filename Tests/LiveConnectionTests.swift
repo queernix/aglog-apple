@@ -16,11 +16,118 @@ import Darwin
 /// CI-safety (mirrors the core repo's `t.Skip` discipline): when the `aglog` binary,
 /// TerminusDB, or the test port are unavailable, these tests SKIP (print a reason and
 /// pass vacuously) rather than fail.
+///
+/// The TerminusDB address is resolved ONCE per run (launch argument
+/// `-aglog-live-test-terminus-url` / environment variable
+/// `AGLOG_LIVE_TEST_TERMINUS_URL`, default `http://127.0.0.1:6363` — the CI-VM
+/// reverse-tunnel view). HOST-side runs MUST override it: on the host the default
+/// address IS the live dogfood TerminusDB. See docs/testing.md for the tunnel
+/// contract and the host-side throwaway-stack recipe.
 @MainActor
 @Suite("Live server connection", .serialized)
 struct LiveConnectionTests {
     static let servePort = 18787
     static let database = "aglog_test_apple_m1"
+
+    /// The TerminusDB endpoint every live test (and every spawned `aglog` child
+    /// process) targets — health probe, throwaway-DB provisioning, and the
+    /// force-delete teardown. Resolved once per run; every fixture derives its
+    /// URLs and the children's `AGLOG_URL` from it, so the whole suite hits ONE
+    /// stack. The run logs it as `[live] TerminusDB endpoint: … (from …)`.
+    private static let terminusEndpoint = LiveTerminusEndpoint.resolve()
+
+    /// Where the live tests' TerminusDB address comes from, in priority order:
+    ///
+    ///   1. launch argument  `-aglog-live-test-terminus-url <host:port | http://host:port>`
+    ///   2. environment      `AGLOG_LIVE_TEST_TERMINUS_URL=<host:port | http://host:port>`
+    ///   3. default          `http://127.0.0.1:6363`
+    ///
+    /// The DEFAULT encodes the CI-VM tunnel contract (docs/testing.md): inside the
+    /// Tart VM, a host-side reverse SSH tunnel (`ssh -f -N -R
+    /// 6363:127.0.0.1:6364 <vm-user>@<vm-ip>`) maps the VM's 127.0.0.1:6363 to the
+    /// HOST's isolated test TerminusDB, so in-VM runs land on the test stack and
+    /// never on dogfood — the in-VM harness sets no override, so the default must
+    /// stay byte-for-byte `http://127.0.0.1:6363`.
+    ///
+    /// On the HOST, 127.0.0.1:6363 IS the live dogfood TerminusDB: host-side runs
+    /// MUST pass an explicit override pointing at a throwaway instance. A
+    /// MALFORMED override fails the suite loudly — it never silently falls back
+    /// to the default, because on the host that fallback is dogfood.
+    private struct LiveTerminusEndpoint {
+        let url: URL
+        let source: String
+
+        static let defaultValue = "http://127.0.0.1:6363"
+        static let launchArgument = "-aglog-live-test-terminus-url"
+        static let environmentKey = "AGLOG_LIVE_TEST_TERMINUS_URL"
+
+        static func resolve() -> LiveTerminusEndpoint {
+            let arguments = ProcessInfo.processInfo.arguments
+            if let index = arguments.firstIndex(of: launchArgument) {
+                let raw = arguments.indices.contains(index + 1) ? arguments[index + 1] : ""
+                return LiveTerminusEndpoint(
+                    url: validated(raw),
+                    source: "launch argument \(launchArgument)"
+                )
+            }
+            if ProcessInfo.processInfo.environment.keys.contains(environmentKey) {
+                // Present-but-empty/whitespace is malformed, not absent: it goes
+                // through validated() and fails the same loud way as any other
+                // bad value. Only an UNSET variable falls through to the default
+                // (the in-VM path) — on the host the default is the live dogfood
+                // server, so a shell accident (AGLOG_LIVE_TEST_TERMINUS_URL=
+                // swift test …) must never resolve silently.
+                let raw = ProcessInfo.processInfo.environment[environmentKey]?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return LiveTerminusEndpoint(
+                    url: validated(raw),
+                    source: "environment \(environmentKey)"
+                )
+            }
+            return LiveTerminusEndpoint(
+                url: validated(defaultValue),
+                source: "default — the CI-VM reverse tunnel (VM 127.0.0.1:6363 → host :6364)"
+            )
+        }
+
+        /// Accepts `host:port` or a full `http://host:port` base URL (no path),
+        /// normalized to a canonical scheme://host:port URL. A malformed override
+        /// is a hard failure — see the type documentation above.
+        private static func validated(_ raw: String) -> URL {
+            let candidate = raw.hasPrefix("http://") ? raw : "http://\(raw)"
+            guard let parsed = URL(string: candidate),
+                  parsed.scheme == "http",
+                  let host = parsed.host(), parsed.port != nil,
+                  parsed.path().isEmpty || parsed.path() == "/",
+                  parsed.query == nil, parsed.fragment == nil,
+                  parsed.user == nil, parsed.password == nil
+            else {
+                fatalError("""
+                    [live] Malformed TerminusDB address override '\(raw)' — expected \
+                    host:port or http://host:port (via \(launchArgument) or \
+                    \(environmentKey); see docs/testing.md). Refusing to fall back to \
+                    the default \(defaultValue): on the host that is the live dogfood \
+                    TerminusDB.
+                    """)
+            }
+            // Rebuild canonically via URLComponents — with IPv6 hosts BRACKETED
+            // on assignment (Foundation requires it) — so no force-unwrap can
+            // trap before the informative failure above.
+            var components = URLComponents()
+            components.scheme = "http"
+            components.host = host.contains(":") ? "[\(host)]" : host
+            components.port = parsed.port
+            guard let url = components.url else {
+                fatalError("""
+                    [live] TerminusDB address override '\(raw)' did not survive \
+                    canonicalization — refusing to fall back to the default \
+                    \(defaultValue): on the host that is the live dogfood \
+                    TerminusDB.
+                    """)
+            }
+            return url
+        }
+    }
 
     // MARK: - Fixture
 
@@ -45,14 +152,16 @@ struct LiveConnectionTests {
     final class LiveServerFixture {
         let binaryURL: URL
         let servePort: Int
+        let terminusBaseURL: URL
         let serverToken: String
         let database: String
         let workDirectory: URL
         private(set) var serveProcess: Process?
 
-        init(binaryURL: URL, servePort: Int, database: String) throws {
+        init(binaryURL: URL, servePort: Int, terminusBaseURL: URL, database: String) throws {
             self.binaryURL = binaryURL
             self.servePort = servePort
+            self.terminusBaseURL = terminusBaseURL
             self.serverToken = UUID().uuidString
             self.database = database
             self.workDirectory = FileManager.default.temporaryDirectory
@@ -65,9 +174,12 @@ struct LiveConnectionTests {
         var serveURL: URL { URL(string: "http://127.0.0.1:\(servePort)")! }
 
         /// Point every child process at the throwaway DB — NEVER the production DB.
+        /// `AGLOG_URL` follows the resolved TerminusDB endpoint (see
+        /// `LiveTerminusEndpoint` / docs/testing.md), so the CLI provisioning, the
+        /// serve daemon, and the teardown all hit the same isolated stack.
         var childEnvironment: [String: String] {
             var env = ProcessInfo.processInfo.environment
-            env["AGLOG_URL"] = "http://127.0.0.1:6363"
+            env["AGLOG_URL"] = terminusBaseURL.absoluteString
             env["AGLOG_USER"] = "admin"
             env["AGLOG_KEY"] = "root"
             env["AGLOG_ACCOUNT"] = "admin"
@@ -174,10 +286,8 @@ struct LiveConnectionTests {
         }
 
         func terminusDBIsUp() async -> Bool {
-            let status = await statusCode(
-                URL(string: "http://127.0.0.1:6363/api/info")!
-            )
-            print("[live] TerminusDB /api/info → HTTP \(status.map(String.init) ?? "unreachable")")
+            let status = await statusCode(terminusBaseURL.appending(path: "api/info"))
+            print("[live] TerminusDB \(terminusBaseURL.absoluteString)/api/info → HTTP \(status.map(String.init) ?? "unreachable")")
             return status == 200
         }
 
@@ -194,7 +304,7 @@ struct LiveConnectionTests {
         @discardableResult
         func deleteDatabase() async -> Int? {
             var components = URLComponents(
-                url: URL(string: "http://127.0.0.1:6363/api/db/admin/\(database)")!,
+                url: terminusBaseURL.appending(path: "api/db/admin/\(database)"),
                 resolvingAgainstBaseURL: false
             )!
             components.queryItems = [URLQueryItem(name: "force", value: "true")]
@@ -215,16 +325,23 @@ struct LiveConnectionTests {
     static func withLiveServer(
         _ body: (LiveServerFixture, Provisioned) async throws -> Void
     ) async throws {
+        // Resolve the endpoint FIRST — a malformed override must fail loudly
+        // even when the binary is also missing (otherwise the skip guard below
+        // would hide the override problem entirely).
+        print("[live] TerminusDB endpoint: \(Self.terminusEndpoint.url.absoluteString) (from \(Self.terminusEndpoint.source))")
         guard let binaryURL = ServerBinaryLocator.locate() else {
             print("[live] SKIPPED: no `aglog` binary found (FR-18 probe)")
             return
         }
         print("[live] binary: \(binaryURL.path)")
         let fixture = try LiveServerFixture(
-            binaryURL: binaryURL, servePort: servePort, database: database
+            binaryURL: binaryURL,
+            servePort: servePort,
+            terminusBaseURL: Self.terminusEndpoint.url,
+            database: database
         )
         guard await fixture.terminusDBIsUp() else {
-            print("[live] SKIPPED: TerminusDB is not running at http://127.0.0.1:6363")
+            print("[live] SKIPPED: TerminusDB is not running at \(Self.terminusEndpoint.url.absoluteString)")
             return
         }
         guard await fixture.servePortIsFree() else {

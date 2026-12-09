@@ -47,10 +47,17 @@ copy/export. Standard components only — Liquid Glass arrives free from
 
 ## Build & test
 
-Requires Xcode 26+, macOS 26 SDK, and (for the live tests only) TerminusDB at
-`127.0.0.1:6363` plus an `aglog` binary findable by the FR-18 probe
+Requires Xcode 26+, macOS 26 SDK, and — for the live tests only — a TerminusDB
+instance plus an `aglog` binary findable by the FR-18 probe
 (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, then `PATH`).
-Live tests skip (not fail) when those prerequisites are absent.
+Live tests skip (not fail) when those prerequisites are absent. The live
+suite's TerminusDB address resolves per run (launch argument
+`-aglog-live-test-terminus-url`, env `AGLOG_LIVE_TEST_TERMINUS_URL`, default
+`127.0.0.1:6363` — the CI-VM tunnel view): **on the host the default is the
+live dogfood server, so always pass an explicit override** — see
+`docs/testing.md` for the tunnel contract and the isolated throwaway-stack
+recipe. A malformed or present-but-empty override fails the suite loudly
+rather than falling back to the default.
 
 ```bash
 cd aglog-apple
