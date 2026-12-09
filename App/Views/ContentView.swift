@@ -170,14 +170,20 @@ struct ContentView: View {
             await appModel.run()
         }
         .task {
-            // FR-1: the dynamic projects list loads on (re)connect.
+            // FR-1: the dynamic projects list loads on (re)connect — the
+            // full library recovery sequence (see resyncLibrarySurfaces()).
             if appModel.state == .connected {
-                await libraryModel.loadProjects()
+                await resyncLibrarySurfaces()
             }
         }
         .onChange(of: appModel.state) { _, state in
             if state == .connected {
-                Task { await libraryModel.loadProjects() }
+                // (Re)connect: the FULL library resync, not the projects
+                // list alone — projects-only left the timeline and the
+                // All-Projects corpus frozen at their pre-outage payloads
+                // (the 2026-12-09 daemon-outage report; see
+                // resyncLibrarySurfaces()).
+                Task { await resyncLibrarySurfaces() }
             }
         }
         .onChange(of: destination) { old, new in
@@ -218,11 +224,24 @@ struct ContentView: View {
         // own established error state, and an "Updated" notice over a
         // failure banner would lie. Never fires while pinned (comparison
         // paused) or with the interval Off.
+        // 2026-12-09 daemon-outage report: the refresh ALSO re-reads the
+        // stale-able surfaces the ACTIVE view is not showing — the shared
+        // timeline whenever a project is selected, the All-Projects corpus
+        // when that scope is active — so a head change landing while
+        // another destination is visible still leaves fresh data at every
+        // surface (the timeline's on-arrival fetch skips when a payload
+        // exists; a stale payload otherwise survives until a manual retry).
         .onChange(of: appModel.revisionEpoch) { _, _ in
             guard let revision = appModel.latestRevision else { return }
             Task { @MainActor in
                 let refreshed = await refreshActiveView(source: "live-refresh")
                 await libraryModel.loadProjects(preservingPhase: true)
+                if libraryModel.hasSelectedProject {
+                    await libraryModel.loadTimeline(preservingPhase: true)
+                }
+                if libraryModel.knowledgeScope == .allProjects, destination != .knowledge {
+                    await libraryModel.loadAllKnowledge(preservingPhase: true)
+                }
                 if refreshed {
                     showUpdatedNotice(for: revision)
                 }
@@ -286,6 +305,34 @@ struct ContentView: View {
             return true
         case .review, nil:
             return true
+        }
+    }
+
+    /// 2026-12-09 daemon-outage report (the frozen timeline): a poll-loop
+    /// reconnection reloaded ONLY the projects list — the timeline and the
+    /// All-Projects corpus kept their last good (now stale) payloads
+    /// forever, with no failure banner and no timer to ever notice (the
+    /// user read the frozen surface as "logging stopped"). The (re)connect
+    /// recovery sequence reloads EVERY stale-able library surface: the
+    /// projects list first (a selection that vanished while the server was
+    /// down clears there, so the timeline guard below reads the honest
+    /// selection), then the timeline when a project is selected and the
+    /// All-Projects corpus when that scope is active — both IN PLACE
+    /// (`preservingPhase: true`): the visible content stays up with no
+    /// loading flip, and a still-down server surfaces through each
+    /// surface's own failure state (stale content under its banner). The
+    /// reads carry the current revision pin by construction
+    /// (`loadTimeline`/`loadAllKnowledge` read `revisionRef()` at fetch
+    /// time), so a reconnect while pinned re-reads at the pin — this adds
+    /// NO new path around pins (the pinnedRef onChange handler remains
+    /// the only pin-triggered refetch).
+    private func resyncLibrarySurfaces() async {
+        await libraryModel.loadProjects()
+        if libraryModel.hasSelectedProject {
+            await libraryModel.loadTimeline(preservingPhase: true)
+        }
+        if libraryModel.knowledgeScope == .allProjects {
+            await libraryModel.loadAllKnowledge(preservingPhase: true)
         }
     }
 

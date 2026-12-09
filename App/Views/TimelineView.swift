@@ -53,6 +53,17 @@ struct TimelineView: View {
             if model.selectedProjectID != nil, model.timeline == nil {
                 await model.loadTimeline()
             }
+            // 2026-12-09 daemon-outage report: arriving at a FAILED fetch
+            // (stale payload under the failure banner — e.g. the last
+            // refresh ran while the server was down) retries IN PLACE:
+            // arrival is a recovery opportunity, not just the banner's
+            // Retry button. The `timeline != nil` clause keeps this
+            // disjoint from the first fetch above (a no-payload failure
+            // already refetches there) and preserves the stale content
+            // under the banner — no loading flip.
+            if model.selectedProjectID != nil, case .failed = model.timelinePhase, model.timeline != nil {
+                await model.loadTimeline(preservingPhase: true)
+            }
             // Cross-project reveal (FR-11): the destination may be mounted
             // AFTER `LibraryModel.reveal` fired, so apply the current request
             // here as well as in `.onChange` below.
