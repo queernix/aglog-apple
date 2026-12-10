@@ -81,11 +81,12 @@ struct GraphModelM25aTests {
     @Test func groupingBySessionAggregatesTheFixture() async throws {
         let model = makeModel()
         await model.load()
-        #expect(model.displayNodes.count == 14, "no grouping: every wire node renders")
+        #expect(model.displayNodes.count == 33, "no grouping: every wire node renders")
 
         await model.setGrouping(.session)
-        // 8 individuals + 2 session super-nodes.
-        #expect(model.displayNodes.count == 10)
+        // 27 individuals (the 008 corpus's Provider/Model/ModelUsage/
+        // AgentHarness nodes never group by session) + 2 session super-nodes.
+        #expect(model.displayNodes.count == 29)
         let group = try #require(model.displayNodes.first { $0.isSuper })
         #expect(group.label == "session 2026-11-29 — 3 activities · 2 knowledge")
         #expect(group.memberCount == 5)
@@ -95,12 +96,12 @@ struct GraphModelM25aTests {
             #expect(model.position(of: node.id) != nil, "no laid-out position for \(node.id)")
         }
         // Edges rewire to super-nodes (see GraphAggregationTests for counts).
-        #expect(model.displayLinks.count == 16)
+        #expect(model.displayLinks.count == 42)
 
         // Back to None restores the raw graph.
         await model.setGrouping(.none)
-        #expect(model.displayNodes.count == 14)
-        #expect(model.displayLinks.count == 24)
+        #expect(model.displayNodes.count == 33)
+        #expect(model.displayLinks.count == 50)
     }
 
     // M2.6: the semantic-mode tests moved to GraphModelM26Tests — the mode
@@ -116,8 +117,8 @@ struct GraphModelM25aTests {
 
         model.toggleGroup(groupID)
         #expect(model.aggregation.isExploded(groupID))
-        // Members render individually now (8 individuals + 5 members + 2 groups).
-        #expect(model.displayNodes.count == 15)
+        // Members render individually now (27 individuals + 5 members + 2 groups).
+        #expect(model.displayNodes.count == 34)
         #expect(model.displayLinks.contains { $0.source == "Activity/a1" && $0.target == "Concept/sacct" })
         // And they are laid out locally around the super-node position.
         for member in ["Activity/a1", "Activity/a2", "Activity/a4", "Knowledge/k1", "Knowledge/k2"] {
@@ -129,7 +130,7 @@ struct GraphModelM25aTests {
         // Collapse removes the members again.
         model.toggleGroup(groupID)
         #expect(!model.aggregation.isExploded(groupID))
-        #expect(model.displayNodes.count == 10)
+        #expect(model.displayNodes.count == 29)
         #expect(model.position(of: "Activity/a1") == nil, "collapsed members have no position")
     }
 
@@ -205,11 +206,11 @@ struct GraphModelM25aTests {
         let model = makeModel()
         await model.load()
         await model.setGrouping(.kind)
-        // The 8 kind super-nodes alone feed the layout: separation ≥ 24pt.
+        // The 12 kind super-nodes alone feed the layout: separation ≥ 24pt.
         let positions = model.displayNodes.reduce(into: [String: CGPoint]()) { dict, node in
             if let position = model.position(of: node.id) { dict[node.id] = position }
         }
-        #expect(positions.count == 8)
+        #expect(positions.count == 12)
         let separation = ReadabilityMetrics.minimumSeparation(positions: positions)
         #expect(separation >= 24, "aggregated layout separation \(separation)pt < gate 24pt")
     }
@@ -246,7 +247,7 @@ struct GraphModelM25aTests {
         let model = makeModel()
         await model.load()
         await model.setAllTypesVisible(false)
-        // All 8 types hidden → the view must show its designed empty state;
+        // All 12 types hidden → the view must show its designed empty state;
         // the model surfaces exactly that condition (displayNodes empty).
         #expect(model.displayNodes.isEmpty)
         #expect(model.displayLinks.isEmpty)
@@ -254,8 +255,8 @@ struct GraphModelM25aTests {
 
         // Select All restores the full graph.
         await model.setAllTypesVisible(true)
-        #expect(model.displayNodes.count == 14)
-        #expect(model.displayLinks.count == 24)
+        #expect(model.displayNodes.count == 33)
+        #expect(model.displayLinks.count == 50)
     }
 
     @Test func deselectAllComposesWithGroupingAndSearch() async {

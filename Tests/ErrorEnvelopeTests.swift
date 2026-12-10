@@ -31,20 +31,33 @@ struct ErrorEnvelopeTests {
         let envelope = try Fixtures.decode(APIErrorEnvelope.self, from: "error-predicate-not-allowed.json")
         #expect(envelope.code == .predicateNotAllowed)
         let expected = "unknown predicate \"hates\" (allowed: about, actor, actors, co_mention, discovered_in, "
-            + "mentions, parent, part_of, produced, project, related_to, repositories, "
+            + "mentions, parent, part_of, produced, project, references, related_to, repositories, "
             + "repository, session, supersedes)"
         #expect(envelope.message == expected)
-        // The wire message enumerates exactly the 15 user-linkable rels (spec
-        // §3.2, + co_mention at d225d05). operated_by (migration 006) is
-        // DELIBERATELY absent: "/link's whitelist is deliberately unchanged:
-        // tenancy is structural provenance, not curatable" (spec §8,
-        // migration 006) — set by adoption, never `aglog link`, so the
-        // fixture's allowed-list message is unchanged at cfa0cce.
-        for rel in LinkRel.allCases where rel != .operatedBy {
-            #expect(envelope.message.contains(rel.rawValue))
+        // The wire message enumerates exactly the 16 user-linkable rels (spec
+        // §3.2). The five structural rels are DELIBERATELY absent:
+        // operated_by (migration 006 — "tenancy is structural provenance, not
+        // curatable") and migration 008's provider/model/activity/instance_of
+        // ("structural and MUST NOT be added to the /link or `aglog link`
+        // whitelist" — spec §3.2).
+        for rel in LinkRel.allCases where !Self.structuralRels.contains(rel) {
+            #expect(envelope.message.contains(rel.rawValue), "curatable rel \(rel.rawValue) missing from the allowed list")
         }
-        #expect(!envelope.message.contains("operated_by"))
+        for rel in Self.structuralRels {
+            #expect(!envelope.message.contains(rel.rawValue), "structural rel \(rel.rawValue) must not be curatable")
+        }
     }
+
+    @Test func invalidSubjectFixtureDecodes() throws {
+        // Migration 008 (spec §3.2): a ModelUsage /link subject is refused with
+        // 400 `invalid_subject` rather than rewiring usage records.
+        let envelope = try Fixtures.decode(APIErrorEnvelope.self, from: "error-invalid-subject.json")
+        #expect(envelope.code == .invalidSubject)
+        #expect(envelope.message == "ModelUsage is not a valid link subject")
+    }
+
+    /// The 21-rel graph set is 16 curatable + five structural (spec §3.2).
+    private static let structuralRels: Set<LinkRel> = [.operatedBy, .provider, .model, .activity, .instanceOf]
 
     @Test func serverErrorIsExercisedWithAStubbedPayload() throws {
         // §3.3: no fixture exists for server_error; stub it locally.
@@ -54,7 +67,7 @@ struct ErrorEnvelopeTests {
         #expect(envelope.message == "boom")
         // The full normative code set is representable (spec §3.1).
         #expect(APIErrorCode.allCases.map(\.rawValue).sorted() ==
-            ["bad_request", "not_found", "predicate_not_allowed", "server_error", "unauthorized"])
+            ["bad_request", "invalid_subject", "not_found", "predicate_not_allowed", "server_error", "unauthorized"])
     }
 
     @Test func apiErrorSurfacesTheWireMessageVerbatim() {

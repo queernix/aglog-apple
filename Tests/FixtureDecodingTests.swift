@@ -48,45 +48,47 @@ struct FixtureDecodingTests {
         #expect(meta.revision == "")
     }
 
-    @Test func graphFixtureDecodesAllEightNodeTypesAndFifteenOfSixteenRels() throws {
+    @Test func graphFixtureDecodesAllTwelveNodeTypesAndAllTwentyOneRels() throws {
         let graph = try Fixtures.decode(GraphPayload.self, from: "graph.json")
-        // 14 nodes: 2 Actor, 1 Project, 2 Session, 4 Activity, 2 Knowledge,
-        // 1 Concept, 1 Artifact, 1 Repository — the fixture exercises all 8 node types.
-        // The Actor nodes also carry the migration-006 node fields
-        // (identities/operated_by) — unknown keys to GraphNode by design
-        // (spec §3.1 additive tolerance; the inspector display is queued).
-        #expect(graph.nodes.count == 14)
+        // 33 nodes: 4 Actor, 2 Project, 3 Session, 4 Activity, 2 Knowledge,
+        // 1 Concept, 1 Artifact, 1 Repository, 3 Provider, 3 Model, 7 ModelUsage,
+        // 2 AgentHarness — the fixture exercises all 12 node types (spec §3.2;
+        // migration 008 grew the normative set from 8 to 12).
+        #expect(graph.nodes.count == 33)
         let types = Set(graph.nodes.map(\.type))
         #expect(types == Set(NodeType.allCases))
-        // 24 links exercising 15 of the 16 rels (spec §3.2 normative link.rel
-        // set). operated_by (migration 006, cfa0cce) is PRESENT: the corpus
-        // agent actor is operated by its human owner. co_mention (migration
-        // 004) is ABSENT by corpus design: pairs derive only when ONE write
-        // references 2+ existing projects, and the fixture corpus holds a
-        // single project — its decode gate lives in CoMentionTests.
-        #expect(graph.links.count == 24)
+        // 50 links exercising all 21 rels (spec §3.2 normative link.rel set).
+        // Migration 008's provider/model/activity/instance_of are all present,
+        // the pre-existing session rel also renders ModelUsage→Session, and
+        // co_mention now rides the corpus's second project pair.
+        #expect(graph.links.count == 50)
         let rels = Set(graph.links.map(\.rel))
-        #expect(rels == Set(LinkRel.allCases.filter { $0 != .coMention }))
-        #expect(LinkRel.allCases.count == 16)
+        #expect(rels == Set(LinkRel.allCases))
         // Spot-check identity + direction (source = subject, target = object).
         let sacct = graph.nodes.first { $0.id == "Concept/sacct" }
         #expect(sacct?.type == .concept)
         #expect(sacct?.label == "sacct")
         // operated_by tenancy direction (migration 006): the AGENT actor is
-        // the source, the HUMAN owner the target — directed; the
-        // triple-direction rule holds (unlike co_mention's undirected
-        // affinity, whose canonical direction is a storage detail).
+        // the source, the HUMAN owner the target — directed; the 008 corpus
+        // carries two tenancy edges (jamie's and maria's hermes agents).
         let tenancy = graph.links.filter { $0.rel == .operatedBy }
-        #expect(tenancy.count == 1)
-        #expect(tenancy[0].source == "Actor/hermes")
-        #expect(tenancy[0].target == "Actor/jamie")
+        #expect(tenancy.count == 2)
+        #expect(tenancy.contains { $0.source == "Actor/jamie/hermes" && $0.target == "Actor/jamie" })
+        #expect(tenancy.contains { $0.source == "Actor/maria/hermes" && $0.target == "Actor/maria" })
         // Deviation-edge rule fixture evidence: a4→jamie renders `actors` because jamie
-        // deviates from the session primary (hermes); a1 (attributed solely to the
+        // deviates from the session primary (jamie/hermes); a1 (attributed solely to the
         // session primary) emits NO actors link (spec §3.2).
         let a4Actors = graph.links.filter { $0.source == "Activity/a4" && $0.rel == .actors }
         #expect(a4Actors.map(\.target) == ["Actor/jamie"])
         let primaryOnlyActors = graph.links.filter { $0.source == "Activity/a1" && $0.rel == .actors }
         #expect(primaryOnlyActors.isEmpty)
+        // Global no-dangling invariant (spec §3.2, made normative for 008):
+        // every emitted link has both endpoints in `nodes`.
+        let ids = Set(graph.nodes.map(\.id))
+        for link in graph.links {
+            #expect(ids.contains(link.source), "dangling source \(link.source)")
+            #expect(ids.contains(link.target), "dangling target \(link.target)")
+        }
     }
 
     @Test func graphEmptyFixtureDecodes() throws {
@@ -108,9 +110,11 @@ struct FixtureDecodingTests {
 
     @Test func projectsFixtureDecodesSortedByIdName() throws {
         let projects = try Fixtures.decode([ProjectSummary].self, from: "projects.json")
-        #expect(projects.count == 1)
-        #expect(projects[0].id == "Project/xdmod")
-        #expect(projects[0].name == "xdmod")
+        #expect(projects.count == 2)
+        #expect(projects[0].id == "Project/model-eval")
+        #expect(projects[0].name == "model-eval")
+        #expect(projects[1].id == "Project/xdmod")
+        #expect(projects[1].name == "xdmod")
     }
 
     @Test func timelineFixtureDecodesRawDocumentsSorted() throws {
@@ -124,8 +128,13 @@ struct FixtureDecodingTests {
         #expect(timeline.sessions.count == 2)
         #expect(timeline.sessions[0].id == "Session/s1")
         #expect(timeline.sessions[0].startedAt! <= timeline.sessions[1].startedAt!)
-        #expect(timeline.sessions[0].actor == "Actor/hermes")
+        #expect(timeline.sessions[0].actor == "Actor/jamie/hermes")
         #expect(timeline.sessions[1].parent == "Session/s1")
+        // Legacy session telemetry (spec §3.2 migration 008): Session.model and
+        // Session.provider strings remain maintained by session start only —
+        // they are NOT graph relationships and never model derivation input.
+        #expect(timeline.sessions[0].model == "GPT-4")
+        #expect(timeline.sessions[0].provider == "OpenAI")
 
         // Activities sorted by `at` ascending; sets always present (possibly empty).
         #expect(timeline.activities.count == 4)
@@ -153,19 +162,19 @@ struct FixtureDecodingTests {
         let k2 = entries[0]
         #expect(k2.statement == "sacct Elapsed counts wall-clock seconds")
         #expect(k2.project == "Project/xdmod")
-        #expect(k2.actors == ["Actor/hermes"])
+        #expect(k2.actors == ["Actor/jamie/hermes"])
         #expect(k2.about == ["Concept/sacct"])
         #expect(k2.supersedes == "Knowledge/k1")
         #expect(entries[1].project == "Project/xdmod")
-        #expect(entries[1].actors == ["Actor/hermes"])
+        #expect(entries[1].actors == ["Actor/jamie/hermes"])
     }
 
     @Test func reviewFixtureDecodesCountsAndAllFindings() throws {
         let review = try Fixtures.decode(ReviewReport.self, from: "review.json")
         #expect(review.generatedAt == "2026-11-30T12:00:00Z")
         #expect(review.windowDays == 7)
-        #expect(review.counts.projects == 1)
-        #expect(review.counts.sessions == 2)
+        #expect(review.counts.projects == 2)
+        #expect(review.counts.sessions == 3)
         #expect(review.counts.activities == 4)
         #expect(review.counts.knowledge == 2)
         #expect(review.counts.concepts == 1)
@@ -198,19 +207,28 @@ struct FixtureDecodingTests {
 
     @Test func clusterFixtureDecodesAssignmentsEchoedKAndCounts() throws {
         // GET /cluster?k=2 over the fixture corpus (spec §3.2): assignments
-        // cover every graph.json node id; C1/C2 are the multi-member
-        // clusters, everything else a singleton; k echoes the effective
-        // value; counts match the assignment math.
+        // cover every graph.json node id; C1 is the sacct/elapsed multi-member
+        // cluster, C2 gathers the csv-export activity/project cluster,
+        // everything else a singleton; k echoes the effective value; counts
+        // match the assignment math.
         let cluster = try Fixtures.decode(ClusterResponse.self, from: "cluster.json")
-        #expect(cluster.assignments.count == 14)
+        #expect(cluster.assignments.count == 33)
         #expect(cluster.assignments["Activity/a1"] == "C1")
+        #expect(cluster.assignments["Concept/sacct"] == "C1")
         #expect(cluster.assignments["Knowledge/k1"] == "C1")
+        #expect(cluster.assignments["Knowledge/k2"] == "C1")
         #expect(cluster.assignments["Activity/a2"] == "C2")
-        #expect(cluster.assignments["Actor/hermes"] == "C3")
+        #expect(cluster.assignments["Project/xdmod"] == "C2")
+        #expect(cluster.assignments["Project/model-eval"] == "C2")
+        #expect(cluster.assignments["Actor/jamie"] == "C3")
+        // The eight unembedded types (migration 008 adds Provider, Model,
+        // ModelUsage, AgentHarness) cluster singly — no semantic vectors.
+        #expect(cluster.assignments["Provider/openai"] == "C21")
+        #expect(cluster.assignments["Model/openai/gpt-4"] == "C11")
         #expect(cluster.k == 2, "the effective k is echoed")
         #expect(cluster.generatedAt == "2026-11-30T12:00:00Z")
-        #expect(cluster.counts.nodes == 14)
-        #expect(cluster.counts.clusters == 8)
+        #expect(cluster.counts.nodes == 33)
+        #expect(cluster.counts.clusters == 26)
         // Wire-universe invariant (spec §3.2): assignments cover the /graph
         // node universe — same ids, no strays.
         let graph = try Fixtures.decode(GraphPayload.self, from: "graph.json")
@@ -221,19 +239,65 @@ struct FixtureDecodingTests {
         #expect(redecoded.assignments.keys.sorted() == cluster.assignments.keys.sorted())
     }
 
+    @Test func modelUsageDocFixturesDecodeVerbatimSchemaFields() throws {
+        // Migration 008 /doc fixtures: ModelUsage documents carry the runtime
+        // fields verbatim (spec §3.2); `telemetry` is optional sys:JSON the
+        // client does not interpret — FR-21's raw-JSON export carries it.
+        let usage = try Fixtures.decode(AglogDocument.self, from: "doc-model-usage.json")
+        #expect(usage.id == "ModelUsage/01a25c62-23c1-760b-b791-c4f06562e571")
+        #expect(usage.type == "ModelUsage")
+        #expect(usage.model == "Model/openai/gpt-4")
+        #expect(usage.session == "Session/s2")
+        #expect(usage.activity == "Activity/a3")
+        #expect(usage.reasoningLevel == "high")
+        #expect(usage.at == "2026-11-29T12:10:00Z")
+
+        // Session-level usage: no activity binding, distinct reasoning level.
+        let sessionLevel = try Fixtures.decode(AglogDocument.self, from: "doc-model-usage-2.json")
+        #expect(sessionLevel.id == "ModelUsage/01a25c62-23c1-760b-b791-c4f1971be22c")
+        #expect(sessionLevel.activity == nil)
+        #expect(sessionLevel.reasoningLevel == "low")
+        #expect(sessionLevel.at == "2026-11-15T09:00:00Z")
+
+        // Backfill usage: deterministic 16-hex hashID; unknown reasoning and
+        // activity stay ABSENT — no migration-time substitution (spec §3.2).
+        let backfill = try Fixtures.decode(AglogDocument.self, from: "doc-model-usage-backfill.json")
+        #expect(backfill.id == "ModelUsage/cd05000697b285d3")
+        #expect(backfill.reasoningLevel == nil)
+        #expect(backfill.activity == nil)
+        #expect(backfill.session == "Session/s1")
+        #expect(backfill.at == "2026-11-29T09:00:00Z", "backfill at = Session.started_at")
+    }
+
+    @Test func providerDocFixtureDecodesWithoutInventedMetadata() throws {
+        let provider = try Fixtures.decode(AglogDocument.self, from: "doc-provider-backfill.json")
+        #expect(provider.id == "Provider/openai")
+        #expect(provider.type == "Provider")
+        #expect(provider.name == "OpenAI")
+        // Endpoint/kind stay absent when legacy telemetry carried none —
+        // the backfill never invents provider metadata (spec §3.2).
+        #expect(provider.endpoint == nil)
+        #expect(provider.kind == nil)
+    }
+
     @Test func workstreamFixtureRoundTripsByteIdentically() throws {
         // The one non-JSON golden: clients must ship the server bytes verbatim (FR-10),
         // so the fixture must survive a read→string→bytes round trip unchanged.
         let data = try Fixtures.data("workstream.md")
         let text = try #require(String(data: data, encoding: .utf8))
         #expect(Data(text.utf8) == data)
-        #expect(data.count == 950)
+        #expect(data.count == 962)
         #expect(text.hasPrefix("# Workstream: xdmod"))
         #expect(text.contains("_portal_"))
+        // All 4 fixture activities render as timeline sections.
+        #expect(text.components(separatedBy: "### ").count - 1 == 4)
+        // The 008 regen dropped the summary line's closing underscore; the
+        // client ships bytes verbatim (FR-10), so the pin matches the bytes.
         #expect(text.contains("_2 session(s), 4 activities, 2 lesson(s) — generated 2026-11-30T12:00:00Z"))
         #expect(text.contains("### 2026-11-29T10:00 — fix: fixed parser regex"))
         #expect(text.contains("- [Knowledge/k2] sacct Elapsed counts wall-clock seconds"))
-        // All 4 fixture activities render as timeline sections.
-        #expect(text.components(separatedBy: "### ").count - 1 == 4)
+        // Migration-006/008 tenancy: the session actor column carries the
+        // owner-qualified agent id.
+        #expect(text.contains("| Actor/jamie/hermes | debugging |"))
     }
 }

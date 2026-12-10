@@ -79,7 +79,7 @@ struct InspectorTests {
 
         #expect(byField["Session"]?.map(\.target) == ["Session/s1"])
         #expect(byField["Mentions"]?.map(\.target) == ["Concept/sacct"])
-        #expect(byField["Actors"]?.map(\.target) == ["Actor/hermes"])
+        #expect(byField["Actors"]?.map(\.target) == ["Actor/jamie/hermes"])
         // No empty sections for fields the document doesn't carry.
         #expect(byField["Produced"] == nil)
         #expect(byField["Supersedes"] == nil)
@@ -94,7 +94,7 @@ struct InspectorTests {
         let references = DocumentReferences.references(in: session)
         let byField = Dictionary(grouping: references, by: \.field)
 
-        #expect(byField["Actor"]?.map(\.target) == ["Actor/hermes"])
+        #expect(byField["Actor"]?.map(\.target) == ["Actor/jamie/hermes"])
         #expect(byField["Project"]?.map(\.target) == ["Project/xdmod"])
         #expect(byField["Parent"] == nil) // owned by the telemetry section
     }
@@ -167,25 +167,44 @@ struct InspectorTests {
         #expect(!referenceFields.contains("Parent"))
 
         // The default graph view physically cannot render telemetry: /graph
-        // nodes carry only the display shape id/type/label (spec §3.2) —
-        // plus, since migration 006 (cfa0cce), the Actor nodes' optional
-        // identities/operated_by tenancy fields (ignored by GraphNode; the
-        // inspector display is a queued feature). Telemetry keys appear
-        // NOWHERE on the wire — asserted against the raw fixture bytes.
+        // nodes carry only the display/derivation shape (spec §3.2) — the
+        // base id/type/label, the Actor tenancy/identity/harness fields
+        // (migrations 006/008), and, since migration 008, the shared-model
+        // node payloads (Provider endpoint/kind, Model provider, ModelUsage
+        // model/session/at/activity/reasoning_level). Every key on the wire
+        // is within that known additive universe — asserted against the
+        // raw fixture bytes.
         let graphData = try Fixtures.data("graph.json")
         let wire = try #require(
             try JSONSerialization.jsonObject(with: graphData) as? [String: Any]
         )
         let nodes = try #require(wire["nodes"] as? [[String: Any]])
-        #expect(nodes.allSatisfy {
-            Set($0.keys).isSubset(of: ["id", "type", "label", "identities", "operated_by"])
+        let knownKeys: Set<String> = [
+            "id", "type", "label",
+            "identities", "operated_by", "instance_of",
+            "kind", "summary", "at", "session",
+            "endpoint", "provider", "model", "activity", "reasoning_level",
+        ]
+        #expect(nodes.allSatisfy { Set($0.keys).isSubset(of: knownKeys) })
+        // Legacy Session telemetry (Session.model/provider strings) still
+        // projects NOWHERE: no Session-typed node carries them — the 008
+        // model fields ride the ModelUsage/Model nodes instead.
+        #expect(nodes.filter { $0["type"] as? String == "Session" }.allSatisfy {
+            Set($0.keys).isDisjoint(with: ["model", "provider"])
         })
-        // The new Actor fields are exercised: the corpus agent carries its
-        // identity handles and its operated_by owner reference.
-        let agent = nodes.first { $0["id"] as? String == "Actor/hermes" }
+        // The exercised Actor fields: the corpus agent carries its identity
+        // handles, its operated_by owner, and its AgentHarness identity.
+        let agent = nodes.first { $0["id"] as? String == "Actor/jamie/hermes" }
         #expect(agent?["identities"] != nil)
         #expect(agent?["operated_by"] as? String == "Actor/jamie")
-        #expect(nodes.allSatisfy { Set($0.keys).isDisjoint(with: ["model", "provider"]) })
+        #expect(agent?["instance_of"] as? String == "AgentHarness/hermes")
+        // The 008 materialization: ModelUsage nodes carry the used model and
+        // session; Model nodes carry their provider.
+        let usage = nodes.first { $0["type"] as? String == "ModelUsage" }
+        #expect(usage?["model"] as? String == "Model/openai/gpt-4")
+        #expect(usage?["session"] as? String != nil)
+        let model = nodes.first { $0["type"] as? String == "Model" }
+        #expect(model?["provider"] as? String == "Provider/openai")
     }
 
     // MARK: - Drill-down stack (FR-2, unbounded)

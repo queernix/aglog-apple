@@ -20,6 +20,7 @@ enum GroupByMode: String, CaseIterable, Hashable, Sendable {
 
 extension NodeType {
     /// Plural title for kind-grouping labels ("Activity" → "Activities").
+    /// Migration 008: Provider/Model/ModelUsage/AgentHarness group titles.
     var groupTitle: String {
         switch self {
         case .actor: "Actors"
@@ -30,6 +31,10 @@ extension NodeType {
         case .concept: "Concepts"
         case .artifact: "Artifacts"
         case .repository: "Repositories"
+        case .provider: "Providers"
+        case .model: "Models"
+        case .modelUsage: "Model Usages"
+        case .agentHarness: "Agent Harnesses"
         }
     }
 }

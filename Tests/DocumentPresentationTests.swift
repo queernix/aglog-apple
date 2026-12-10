@@ -128,6 +128,62 @@ struct DocumentPresentationTests {
     {"@id":"Repository/aglog","@type":"Repository","name":"aglog"}
     """#
 
+    // MARK: - Migration-008 wire fixtures (spec §3.2 graph projection)
+
+    private static let telemetryGraphJSON = #"""
+    {
+      "nodes": [
+        {"id":"Actor/kim","type":"Actor","label":"kim"},
+        {"id":"Actor/kim/agent","type":"Actor","label":"agent","instance_of":"AgentHarness/hermes"},
+        {"id":"Session/s9","type":"Session","label":"session nine"},
+        {"id":"Activity/a9","type":"Activity","label":"run: eval pass","at":"2026-12-10T10:00:00Z","session":"Session/s9"},
+        {"id":"Provider/acme","type":"Provider","label":"Acme","kind":"acme","endpoint":"https://acme.example.com/v1"},
+        {"id":"Model/acme/ultra","type":"Model","label":"ultra","provider":"Provider/acme"},
+        {"id":"ModelUsage/u1","type":"ModelUsage","label":"ultra","model":"Model/acme/ultra","session":"Session/s9","at":"2026-12-10T10:00:00Z","activity":"Activity/a9","reasoning_level":"ultra-high"},
+        {"id":"ModelUsage/u2","type":"ModelUsage","label":"ultra","model":"Model/acme/ultra","session":"Session/s9","at":"2026-12-10T11:00:00Z"},
+        {"id":"AgentHarness/hermes","type":"AgentHarness","label":"hermes"}
+      ],
+      "links": [
+        {"source":"Model/acme/ultra","target":"Provider/acme","rel":"provider"},
+        {"source":"ModelUsage/u1","target":"Model/acme/ultra","rel":"model"},
+        {"source":"ModelUsage/u1","target":"Session/s9","rel":"session"},
+        {"source":"ModelUsage/u1","target":"Activity/a9","rel":"activity"},
+        {"source":"ModelUsage/u2","target":"Model/acme/ultra","rel":"model"},
+        {"source":"ModelUsage/u2","target":"Session/s9","rel":"session"},
+        {"source":"Activity/a9","target":"Session/s9","rel":"session"},
+        {"source":"Actor/kim/agent","target":"AgentHarness/hermes","rel":"instance_of"},
+        {"source":"Actor/kim/agent","target":"Actor/kim","rel":"operated_by"}
+      ]
+    }
+    """#
+
+    private static let providerJSON = #"""
+    {"@id":"Provider/acme","@type":"Provider","name":"Acme","kind":"acme","endpoint":"https://acme.example.com/v1"}
+    """#
+
+    private static let modelJSON = #"""
+    {"@id":"Model/acme/ultra","@type":"Model","name":"ultra","provider":"Provider/acme"}
+    """#
+
+    private static let modelUsageJSON = #"""
+    {"@id":"ModelUsage/u1","@type":"ModelUsage","model":"Model/acme/ultra","session":"Session/s9",
+     "activity":"Activity/a9","at":"2026-12-10T10:00:00Z","reasoning_level":"ultra-high"}
+    """#
+
+    private static let sessionLevelUsageJSON = #"""
+    {"@id":"ModelUsage/u2","@type":"ModelUsage","model":"Model/acme/ultra","session":"Session/s9",
+     "at":"2026-12-10T11:00:00Z"}
+    """#
+
+    private static let agentHarnessJSON = #"""
+    {"@id":"AgentHarness/hermes","@type":"AgentHarness","name":"hermes"}
+    """#
+
+    private static let harnessedActorJSON = #"""
+    {"@id":"Actor/kim/agent","@type":"Actor","name":"agent","actor_type":"agent",
+     "instance_of":"AgentHarness/hermes","operated_by":"Actor/kim"}
+    """#
+
     // MARK: - Helpers
 
     private func graph() throws -> GraphPayload {
@@ -336,6 +392,82 @@ struct DocumentPresentationTests {
         let groups = try references(p)
         #expect(try group(groups, "Projects").map(\.targetID) == ["Project/xdmod", "Project/other"])
         #expect(try group(groups, "Artifacts").map(\.targetID) == ["Artifact/report-csv"])
+    }
+
+    // MARK: - Migration 008 (Provider, Model, ModelUsage, AgentHarness)
+
+    private func telemetryGraph() throws -> GraphPayload {
+        try JSONDecoder().decode(GraphPayload.self, from: Data(Self.telemetryGraphJSON.utf8))
+    }
+
+    @Test func providerRendersNameEndpointKindAndServedModels() throws {
+        let p = try presentation(Self.providerJSON, graph: try telemetryGraph())
+        #expect(p.isKnownType)
+        #expect(p.typeTitle == "Provider")
+        #expect(p.title == "Acme")
+        #expect(p.sections.map(\.id) == ["provider.facts", "provider.references"])
+        guard case .facts(let facts) = try section(p, "provider.facts").content else { Issue.record("facts"); return }
+        #expect(facts.map(\.key) == ["name", "endpoint", "kind"])
+        #expect(facts.first { $0.key == "endpoint" }?.value == "https://acme.example.com/v1")
+        #expect(facts.first { $0.key == "endpoint" }?.style == .monospaced)
+        let groups = try references(p)
+        #expect(try group(groups, "Models").map(\.targetID) == ["Model/acme/ultra"])
+    }
+
+    @Test func modelRendersProviderAndUsedInSessions() throws {
+        let p = try presentation(Self.modelJSON, graph: try telemetryGraph())
+        #expect(p.typeTitle == "Model")
+        #expect(p.title == "ultra")
+        #expect(p.sections.map(\.id) == ["model.facts", "model.references"])
+        let groups = try references(p)
+        #expect(try group(groups, "Provider").map(\.targetID) == ["Provider/acme"])
+        // The model set is derived ONLY through ModelUsage records (spec §3.2):
+        // "used in sessions" rides the usage→session edges, never a direct
+        // Session→Model binding — which does not exist on the wire.
+        #expect(try group(groups, "Used in sessions").map(\.targetID) == ["Session/s9"])
+    }
+
+    @Test func modelUsageRendersReasoningLevelAndSessionActivityContext() throws {
+        let p = try presentation(Self.modelUsageJSON, graph: try telemetryGraph())
+        #expect(p.typeTitle == "ModelUsage")
+        // The usage's display title is the used model's graph label.
+        #expect(p.title == "ultra")
+        #expect(p.sections.map(\.id) == ["modelusage.details", "modelusage.references"])
+        guard case .facts(let facts) = try section(p, "modelusage.details").content else { Issue.record("details"); return }
+        #expect(facts.map(\.key) == ["reasoning_level", "at"])
+        // reasoning_level is a provider-specific free string, rendered verbatim.
+        #expect(facts.first { $0.key == "reasoning_level" }?.value == "ultra-high")
+        let groups = try references(p)
+        #expect(try group(groups, "Model").map(\.targetID) == ["Model/acme/ultra"])
+        #expect(try group(groups, "Session").map(\.targetID) == ["Session/s9"])
+        #expect(try group(groups, "Activity").map(\.targetID) == ["Activity/a9"])
+    }
+
+    @Test func sessionLevelUsageOmitsAbsentActivityAndReasoning() throws {
+        let p = try presentation(Self.sessionLevelUsageJSON, graph: try telemetryGraph())
+        guard case .facts(let facts) = try section(p, "modelusage.details").content else { Issue.record("details"); return }
+        #expect(facts.map(\.key) == ["at"], "no reasoning fact when the level is unknown")
+        let groups = try references(p)
+        #expect(try group(groups, "Session").map(\.targetID) == ["Session/s9"])
+        #expect(groups.allSatisfy { $0.title != "Activity" }, "no activity group on a session-level usage")
+    }
+
+    @Test func agentHarnessRendersInstances() throws {
+        let p = try presentation(Self.agentHarnessJSON, graph: try telemetryGraph())
+        #expect(p.typeTitle == "AgentHarness")
+        #expect(p.title == "hermes")
+        #expect(p.sections.map(\.id) == ["agentharness.facts", "agentharness.references"])
+        let groups = try references(p)
+        #expect(try group(groups, "Instances").map(\.targetID) == ["Actor/kim/agent"])
+    }
+
+    @Test func actorRendersInstanceOfHarness() throws {
+        let p = try presentation(Self.harnessedActorJSON, graph: try telemetryGraph())
+        let groups = try references(p)
+        // Harness identity (instance_of) sits beside tenancy (operated_by) in
+        // the actor's references — distinct edges, distinct meanings (spec §3.2).
+        #expect(try group(groups, "Instance of").map(\.targetID) == ["AgentHarness/hermes"])
+        #expect(try group(groups, "Operated by").map(\.targetID) == ["Actor/kim"])
     }
 
     // MARK: - Unknown/future types

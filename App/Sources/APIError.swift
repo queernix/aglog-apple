@@ -9,12 +9,14 @@ import Foundation
 
 /// Normative error code set (spec §3.1). `server_error` has no fixture (not
 /// deterministically emittable); clients exercise it with locally stubbed payloads.
+/// Migration 008 adds `invalid_subject` (a ModelUsage `/link` subject — 400).
 public enum APIErrorCode: String, Decodable, Hashable, Sendable, CaseIterable {
     case badRequest = "bad_request"
     case unauthorized
     case notFound = "not_found"
     case predicateNotAllowed = "predicate_not_allowed"
     case serverError = "server_error"
+    case invalidSubject = "invalid_subject"
 }
 
 public struct APIErrorEnvelope: Decodable, Hashable, Sendable {

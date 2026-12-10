@@ -116,7 +116,7 @@ struct LibraryModelTests {
         #expect(library.projectsPhase == .loading)
         await library.loadProjects()
         #expect(library.projectsPhase == .populated)
-        #expect(library.projects.map(\.id) == ["Project/xdmod"])
+        #expect(library.projects.map(\.id) == ["Project/model-eval", "Project/xdmod"])
         // No selection yet: the graph stays unfiltered, the timeline needs a project.
         #expect(library.selectedProjectID == nil)
         #expect(library.timelinePhase == .needsProject)
@@ -476,7 +476,7 @@ struct LibraryModelTests {
         // THE gate: the file on disk is byte-identical to the server payload.
         let written = try Data(contentsOf: destination)
         #expect(written == fixtureBytes)
-        #expect(written.count == 950)
+        #expect(written.count == 962)
         guard case .succeeded(let url) = library.exportPhase else {
             Issue.record("expected .succeeded after a completed export")
             return

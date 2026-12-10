@@ -309,6 +309,10 @@ enum NodeTypeIcon {
         case .concept: "tag"
         case .artifact: "doc"
         case .repository: "externaldrive"
+        case .provider: "server.rack"
+        case .model: "cpu"
+        case .modelUsage: "gauge"
+        case .agentHarness: "terminal"
         }
     }
 }

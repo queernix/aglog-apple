@@ -52,8 +52,9 @@ struct OperatedByTests {
         #expect(agent.type == .actor)
         #expect(agent.label == "hermes")
 
-        // The normative set is 16 rels (spec §3.2, + operated_by).
-        #expect(LinkRel.allCases.count == 16)
+        // The normative set is 21 rels (spec §3.2, + operated_by, + the four
+        // structural migration-008 rels).
+        #expect(LinkRel.allCases.count == 21)
         #expect(LinkRel(rawValue: "operated_by") == .operatedBy)
     }
 

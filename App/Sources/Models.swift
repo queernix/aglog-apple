@@ -10,7 +10,7 @@ import Foundation
 //   fields; `JSONDecoder` ignores unknown keys by default. Where a field's *value set*
 //   is known to grow additively (review `kind`, `severity`, finding `suggested_predicate`)
 //   the model is tolerant of unknown values instead of throwing.
-// - Normative frozen enumerations (`node.type` 8 kinds, `link.rel` 16 rels) are strict
+// - Normative frozen enumerations (`node.type` 12 kinds, `link.rel` 21 rels) are strict
 //   enums: an out-of-set value from a v1 server is a spec violation and should fail loudly.
 // - Timestamps are kept as RFC 3339 strings (spec §3.2); client-side Date parsing is
 //   deferred to the M3 cadence chart, which is the first consumer.
@@ -109,7 +109,10 @@ public struct RevisionInfo: Decodable, Hashable, Sendable {
 
 // MARK: - Graph (GET /api/v1/graph)
 
-/// Normative `node.type` set (spec §3.2): 8 node kinds.
+/// Normative `node.type` set (spec §3.2): 12 node kinds. Migration 008 added
+/// the four shared-model-telemetry types: `Provider`, `Model`, `ModelUsage`
+/// and `AgentHarness` (graph projection: Provider/Model/AgentHarness are
+/// globally discoverable, ModelUsage follows its session/activity).
 public enum NodeType: String, Decodable, Encodable, Hashable, Sendable, CaseIterable {
     case actor = "Actor"
     case project = "Project"
@@ -119,16 +122,25 @@ public enum NodeType: String, Decodable, Encodable, Hashable, Sendable, CaseIter
     case concept = "Concept"
     case artifact = "Artifact"
     case repository = "Repository"
+    case provider = "Provider"
+    case model = "Model"
+    case modelUsage = "ModelUsage"
+    case agentHarness = "AgentHarness"
 }
 
-/// Normative `link.rel` set (spec §3.2): 16 rels. Edge direction is triple
+/// Normative `link.rel` set (spec §3.2): 21 rels. Edge direction is triple
 /// direction: source is the subject, target the object — except `co_mention`
 /// (migration 004), whose canonical smaller-id→larger-id direction is a
 /// storage detail, not a flow direction: it renders as undirected
 /// Project↔Project affinity. `operated_by` (migration 006) is DIRECTED
 /// tenancy — the source is the agent actor, the target the human owner
 /// whose context it runs in — so the triple-direction rule holds for it
-/// (unlike co_mention's undirected affinity).
+/// (unlike co_mention's undirected affinity). Migration 008 adds four
+/// STRUCTURAL rels: `provider` (Model→Provider), `model`
+/// (ModelUsage→Model), `activity` (ModelUsage→Activity) and `instance_of`
+/// (Actor→AgentHarness); the pre-existing `session` rel also renders
+/// ModelUsage→Session. Structural rels are never `/link`-curatable, so the
+/// curatable whitelist stays at 16.
 public enum LinkRel: String, Decodable, Encodable, Hashable, Sendable, CaseIterable {
     case actor
     case project
@@ -146,6 +158,11 @@ public enum LinkRel: String, Decodable, Encodable, Hashable, Sendable, CaseItera
     case actors
     case coMention = "co_mention"
     case operatedBy = "operated_by"
+    case references
+    case provider
+    case model
+    case activity
+    case instanceOf = "instance_of"
 }
 
 /// One Actor identity handle (migration 006). `IdentityEntry` is a value
@@ -231,6 +248,19 @@ public struct GraphNode: Decodable, Hashable, Sendable {
     private let _session: String?
     private let _identities: [ActorIdentity]?
     private let _operatedBy: String?
+    // Migration-008 node payloads (spec §3.2 graph projection): Provider
+    // nodes carry `label = name` plus optional `endpoint`/`kind`; Model
+    // nodes carry `label = name` and a materialized `provider` id;
+    // ModelUsage nodes carry `label` (the model's name) plus materialized
+    // `model`, `session`, `at`, optional `activity` and optional
+    // `reasoning_level` (`telemetry` stays out of the graph); AgentHarness
+    // nodes carry `label = name`; Actor nodes carry `instance_of` when set.
+    private let _provider: String?
+    private let _model: String?
+    private let _activity: String?
+    private let _reasoningLevel: String?
+    private let _endpoint: String?
+    private let _instanceOf: String?
 
     public var id: String { _id }
     public var type: NodeType { _type }
@@ -241,6 +271,13 @@ public struct GraphNode: Decodable, Hashable, Sendable {
     public var session: String? { _session }
     public var identities: [ActorIdentity]? { _identities }
     public var operatedBy: String? { _operatedBy }
+    public var provider: String? { _provider }
+    public var model: String? { _model }
+    public var activity: String? { _activity }
+    /// Provider-specific free string (spec §3.2) — NOT an enum, never normalized.
+    public var reasoningLevel: String? { _reasoningLevel }
+    public var endpoint: String? { _endpoint }
+    public var instanceOf: String? { _instanceOf }
 
     private enum CodingKeys: String, CodingKey {
         case _id = "id"
@@ -252,6 +289,12 @@ public struct GraphNode: Decodable, Hashable, Sendable {
         case _session = "session"
         case _identities = "identities"
         case _operatedBy = "operated_by"
+        case _provider = "provider"
+        case _model = "model"
+        case _activity = "activity"
+        case _reasoningLevel = "reasoning_level"
+        case _endpoint = "endpoint"
+        case _instanceOf = "instance_of"
     }
 }
 
@@ -347,6 +390,16 @@ public struct AglogDocument: Decodable, Hashable, Sendable {
     private let _identities: [ActorIdentity]?
     private let _operatedBy: String?
     private let _names: [ProjectNameEntry]?
+    // Migration-008 raw-document fields (spec §3.2): Provider docs carry
+    // `endpoint`/`kind` beside `name`; ModelUsage docs carry `model`,
+    // `session`, `at`, optional `activity`, optional `reasoning_level` and
+    // optional `sys:JSON` `telemetry` (left unmodeled — the client does not
+    // interpret it; FR-21's raw-JSON export carries it verbatim); Actor docs
+    // carry `instance_of` (the AgentHarness id).
+    private let _endpoint: String?
+    private let _activity: String?
+    private let _reasoningLevel: String?
+    private let _instanceOf: String?
 
     public var id: String { _id }
     public var type: String { _type }
@@ -390,6 +443,14 @@ public struct AglogDocument: Decodable, Hashable, Sendable {
     /// Project-only migration-005 materialized name history. Tolerates the
     /// older id-only shape so shared timeline fixtures keep decoding.
     public var names: [ProjectNameEntry]? { _names }
+    /// Migration-008 fields. `endpoint` is a Provider's non-secret absolute
+    /// http/https URL; `activity`/`reasoningLevel` are ModelUsage fields
+    /// (reasoning_level is a provider-specific free string); `instanceOf` is
+    /// an Actor's AgentHarness reference.
+    public var endpoint: String? { _endpoint }
+    public var activity: String? { _activity }
+    public var reasoningLevel: String? { _reasoningLevel }
+    public var instanceOf: String? { _instanceOf }
 
     private enum CodingKeys: String, CodingKey {
         case _id = "@id"
@@ -430,6 +491,10 @@ public struct AglogDocument: Decodable, Hashable, Sendable {
         case _identities = "identities"
         case _operatedBy = "operated_by"
         case _names = "names"
+        case _endpoint = "endpoint"
+        case _activity = "activity"
+        case _reasoningLevel = "reasoning_level"
+        case _instanceOf = "instance_of"
     }
 }
 

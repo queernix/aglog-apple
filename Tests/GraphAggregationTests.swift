@@ -34,10 +34,24 @@ struct GraphAggregationTests {
         #expect(s2.memberIDs == ["Activity/a3"])
         #expect(s2.label == "session 2026-11-29 — 1 activity")
 
-        // Everything else stays an individual node.
+        // Everything else stays an individual node — the migration-008 corpus
+        // adds the Provider/Model/ModelUsage/AgentHarness nodes, which never
+        // group by session (only activities and knowledge ride the chain).
         #expect(Set(agg.individualIDs) == [
-            "Actor/hermes", "Actor/jamie", "Project/xdmod", "Session/s1", "Session/s2",
+            "Actor/jamie/hermes", "Actor/jamie", "Actor/maria", "Actor/maria/hermes",
+            "Project/xdmod", "Project/model-eval",
+            "Session/s1", "Session/s2", "Session/s3",
             "Concept/sacct", "Artifact/report-csv", "Repository/aglog",
+            "Provider/openai", "Provider/azure", "Provider/together",
+            "Model/openai/gpt-4", "Model/azure/gpt-4", "Model/together/llama-4",
+            "ModelUsage/01a25c62-23c1-760b-b791-c4f06562e571",
+            "ModelUsage/01a25c62-23c1-760b-b791-c4f1971be22c",
+            "ModelUsage/01a25c62-23c1-760b-b791-c4f294709993",
+            "ModelUsage/01a25c62-23c1-760b-b791-c4f395ec991",
+            "ModelUsage/01a25c62-23c1-760b-b791-c4f401581e80",
+            "ModelUsage/01a25c62-23c1-760b-b791-c4f57335f1e0",
+            "ModelUsage/cd05000697b285d3",
+            "AgentHarness/hermes", "AgentHarness/claude-code",
         ])
         #expect(agg.groupOf["Activity/a1"] == "group:session:Session/s1")
         #expect(agg.groupOf["Knowledge/k2"] == "group:session:Session/s1")
@@ -59,11 +73,14 @@ struct GraphAggregationTests {
 
     @Test func projectGroupsRideTheSessionToProjectChain() throws {
         let agg = build(.project)
-        #expect(agg.groups.count == 1, "both sessions belong to Project/xdmod")
+        // Only Project/xdmod has sessions with activities in scope;
+        // Project/model-eval's lone session (s3) carries no activities, so it
+        // forms no group.
+        #expect(agg.groups.count == 1)
         let group = try #require(agg.groups.first { $0.id == "group:project:Project/xdmod" })
         #expect(group.memberIDs == ["Activity/a1", "Activity/a2", "Activity/a3", "Activity/a4", "Knowledge/k1", "Knowledge/k2"])
         #expect(group.label == "xdmod — 4 activities · 2 knowledge")
-        #expect(agg.individualIDs.count == 8)
+        #expect(agg.individualIDs.count == 27)
         #expect(agg.groupOf["Activity/a3"] == "group:project:Project/xdmod")
     }
 
@@ -71,7 +88,7 @@ struct GraphAggregationTests {
 
     @Test func kindGroupsEveryNodeByType() throws {
         let agg = build(.kind)
-        #expect(agg.groups.count == 8, "one super-node per node type")
+        #expect(agg.groups.count == 12, "one super-node per node type")
         #expect(agg.individualIDs.isEmpty)
         let activities = try #require(agg.groups.first { $0.id == "group:kind:Activity" })
         #expect(activities.memberIDs.count == 4)
@@ -79,6 +96,10 @@ struct GraphAggregationTests {
         #expect(activities.dominantType == .activity)
         let concepts = try #require(agg.groups.first { $0.id == "group:kind:Concept" })
         #expect(concepts.label == "Concepts — 1")
+        let usages = try #require(agg.groups.first { $0.id == "group:kind:ModelUsage" })
+        #expect(usages.memberIDs.count == 7)
+        #expect(usages.label == "Model Usages — 7")
+        #expect(usages.dominantType == .modelUsage)
     }
 
     // MARK: - Link rewiring
@@ -95,12 +116,17 @@ struct GraphAggregationTests {
         // discovered_in, k2 supersedes k1 — all inside Session/s1's group.
         #expect(agg.links.allSatisfy { $0.source != $0.target })
         // Dedupe: three activities' session edges collapse into one group→s1
-        // edge (plus one for s2).
-        #expect(agg.links.filter { $0.rel == .session }.count == 2)
-        // 24 wire links → 16 rendered (5 dropped as intra-group, 3 deduped;
-        // the migration-006 operated_by Actor→Actor tenancy edge RENDERS —
-        // actors never group by session, so both endpoints stay individuals).
-        #expect(agg.links.count == 16)
+        // edge (plus one for s2); the 7 ModelUsage→Session edges render
+        // individually — usages never group by session, so their session
+        // edges reach the individual session nodes as-is.
+        #expect(agg.links.filter { $0.rel == .session }.count == 9)
+        // 50 wire links → 42 rendered (5 dropped as intra-group — a2→a1
+        // part_of/related_to, k1/k2 discovered_in, k2 supersedes k1; 3
+        // deduped — the grouped session/mentions edges; the migration-008
+        // structural edges all render: usages, models, providers and
+        // harnesses never group by session, so both endpoints stay
+        // individuals — as does the migration-006 operated_by tenancy).
+        #expect(agg.links.count == 42)
         // No duplicates survive.
         let keys = agg.links.map { "\($0.source)→\($0.target):\($0.rel.rawValue)" }
         #expect(keys.count == Set(keys).count)
@@ -171,7 +197,8 @@ struct GraphAggregationTests {
     // MARK: - Semantic grouping (server /cluster assignments — M2.6)
 
     /// The vendored cluster.json pins the fixture corpus's assignments:
-    /// C1 = {a1, k1, k2}, C2 = {a2, a3, a4}, every other node a singleton.
+    /// C1 = {a1, sacct, k1, k2}, C2 = {a2, a3, a4, both projects}, every
+    /// other node a singleton.
     private func semanticState(assignments: [String: String]? = nil) -> AggregationState {
         let cluster = assignments ?? (try! Fixtures.decode(ClusterResponse.self, from: "cluster.json")).assignments
         var state = AggregationState(mode: .semantic)
@@ -190,15 +217,15 @@ struct GraphAggregationTests {
         #expect(c1.dominantType == .knowledge)
 
         let c2 = try #require(agg.groups.first { $0.id == "group:semantic:C2" })
-        #expect(c2.memberIDs == ["Activity/a2", "Activity/a3", "Activity/a4", "Project/xdmod"])
+        #expect(c2.memberIDs == ["Activity/a2", "Activity/a3", "Activity/a4", "Project/model-eval", "Project/xdmod"])
         #expect(c2.label == "semantic cluster C2 — 3 activities")
         #expect(c2.dominantType == .activity)
 
-        // Singletons (and unassigned nodes) stay individual: 14 − 8 folded.
-        #expect(agg.individualIDs.count == 6)
-        #expect(Set(["Actor/hermes", "Actor/jamie", "Artifact/report-csv",
+        // Singletons (and unassigned nodes) stay individual: 33 − 9 folded.
+        #expect(agg.individualIDs.count == 24)
+        #expect(Set(["Actor/jamie/hermes", "Actor/jamie", "Artifact/report-csv",
                      "Repository/aglog", "Session/s1",
-                     "Session/s2"]).isSubset(of: Set(agg.individualIDs)))
+                     "Session/s2", "Model/openai/gpt-4"]).isSubset(of: Set(agg.individualIDs)))
         #expect(agg.groupOf["Activity/a1"] == "group:semantic:C1")
         #expect(agg.groupOf["Concept/sacct"] == "group:semantic:C1")
     }
@@ -219,7 +246,7 @@ struct GraphAggregationTests {
     }
 
     @Test func semanticGroupsWithoutActivitiesOrKnowledgeLabelByCount() throws {
-        let state = semanticState(assignments: ["Actor/hermes": "C1", "Actor/jamie": "C1"])
+        let state = semanticState(assignments: ["Actor/jamie/hermes": "C1", "Actor/maria/hermes": "C1"])
         let agg = build(.semantic, state: state)
         let group = try #require(agg.groups.first)
         #expect(group.label == "semantic cluster C1 — 2 nodes")

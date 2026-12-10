@@ -201,7 +201,7 @@ struct ApiClientTests {
         // The response is the complete raw documents + derived context.
         #expect(decoded.map(\.id) == ["Knowledge/k2", "Knowledge/k1"])
         #expect(decoded[0].project == "Project/xdmod")
-        #expect(decoded[0].actors == ["Actor/hermes"])
+        #expect(decoded[0].actors == ["Actor/jamie/hermes"])
     }
 
     @Test func knowledgeRequestOmitsNilAndEmptyParameters() async throws {

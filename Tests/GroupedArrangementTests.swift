@@ -110,13 +110,19 @@ struct GroupedArrangementTests {
             #expect(classes[member] == 0, "\(member) stays with its group")
         }
         // Class 1 — direct satellites: sessions (group→session edges), plus
-        // everything with an edge to the project anchor or the group.
-        for id in ["Session/s1", "Session/s2", "Concept/sacct", "Artifact/report-csv", "Actor/jamie", "Repository/aglog"] {
+        // everything with an edge to the project anchor or the group. The
+        // 008 corpus adds the shared-model satellites: the other project
+        // (co_mention to the anchor) and the two activity-linked usages.
+        for id in ["Session/s1", "Session/s2", "Concept/sacct", "Artifact/report-csv", "Actor/jamie", "Repository/aglog", "Project/model-eval",
+                    "ModelUsage/01a25c62-23c1-760b-b791-c4f06562e571", "ModelUsage/01a25c62-23c1-760b-b791-c4f395ec991"] {
             #expect(classes[id] == 1, "\(id) has a direct edge to the category")
         }
-        // Class 2 — no direct edge to the category: Actor/hermes is only
-        // reachable through the sessions.
-        #expect(classes["Actor/hermes"] == 2)
+        // Class 2 — no direct edge to the category: the session actors and
+        // the global model infrastructure are reachable only through
+        // class-1 nodes (sessions, usages).
+        #expect(classes["Actor/jamie/hermes"] == 2)
+        #expect(classes["Model/openai/gpt-4"] == 2)
+        #expect(classes["AgentHarness/hermes"] == 2)
     }
 
     @Test func sessionModeClassification() throws {
@@ -134,12 +140,20 @@ struct GroupedArrangementTests {
         for member in ["Activity/a1", "Activity/a2", "Activity/a3", "Activity/a4", "Knowledge/k1", "Knowledge/k2"] {
             #expect(classes[member] == 0)
         }
-        // Class 1 — direct satellites of the sessions/groups. On this
-        // fixture every individual is 0 or 1 (no class-2 stragglers).
-        for id in ["Project/xdmod", "Actor/hermes", "Actor/jamie", "Concept/sacct", "Artifact/report-csv", "Repository/aglog"] {
+        // Class 1 — direct satellites of the sessions/groups: the project,
+        // the session actors (s1→actor edges), and the usages whose session
+        // edges reach the session anchors.
+        for id in ["Project/xdmod", "Actor/jamie/hermes", "Actor/jamie", "Concept/sacct", "Artifact/report-csv", "Repository/aglog",
+                    "ModelUsage/01a25c62-23c1-760b-b791-c4f06562e571", "ModelUsage/cd05000697b285d3"] {
             #expect(classes[id] == 1, "\(id) has a direct edge to a session/group")
         }
-        #expect(!classes.values.contains(2))
+        // The 008 corpus has genuine class-2 stragglers now: Session/s3 has
+        // no group (model-eval's sessions carry no activities), so maria's
+        // whole project subgraph and the global model infrastructure hang
+        // off class-1 nodes only.
+        #expect(classes["Session/s3"] == 2)
+        #expect(classes["Actor/maria/hermes"] == 2)
+        #expect(classes["Model/openai/gpt-4"] == 2)
     }
 
     @Test func kindModeClassification() throws {
@@ -152,7 +166,7 @@ struct GroupedArrangementTests {
         // Kind mode folds EVERY node — only super-nodes exist, all class 0;
         // there is no periphery to order.
         #expect(agg.individualIDs.isEmpty)
-        #expect(agg.groups.count == 8)
+        #expect(agg.groups.count == 12)
         #expect(classes.values.allSatisfy { $0 == 0 })
     }
 
@@ -174,12 +188,16 @@ struct GroupedArrangementTests {
         #expect(classes["Concept/sacct"] == 0)
         #expect(classes["Project/xdmod"] == 0)
         // Class 1 — direct satellites: sessions (C-members' session edges),
-        // the artifact/actor the members link to.
-        for id in ["Session/s1", "Session/s2", "Artifact/report-csv", "Actor/jamie", "Repository/aglog"] {
+        // the artifact/actor the members link to, and the 008 additions —
+        // the second session's anchor ride (s3→C2 project edge) and the
+        // activity-linked usages.
+        for id in ["Session/s1", "Session/s2", "Artifact/report-csv", "Actor/jamie", "Repository/aglog", "Session/s3",
+                    "ModelUsage/01a25c62-23c1-760b-b791-c4f06562e571"] {
             #expect(classes[id] == 1, "\(id) has a direct edge to a cluster")
         }
-        // Class 2 — reachable only through class-1 nodes.
-        for id in ["Actor/hermes"] {
+        // Class 2 — reachable only through class-1 nodes: the session actors
+        // and the global model infrastructure.
+        for id in ["Actor/jamie/hermes"] {
             #expect(classes[id] == 2)
         }
     }

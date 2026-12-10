@@ -91,8 +91,8 @@ struct DisconnectedStateTests {
         // Every error surface cleared; the populated state resumed.
         #expect(model.phase == .populated, "recovered without relaunch")
         if case .failed = model.phase { Issue.record("failed phase persisted after recovery") }
-        #expect(model.displayNodes.count == 14)
-        #expect(model.displayLinks.count == 24)
+        #expect(model.displayNodes.count == 33)
+        #expect(model.displayLinks.count == 50)
     }
 
     @Test func persistentFailureStaysInTheFailedState() async throws {

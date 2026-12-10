@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Node type colors (spec FR-4/§5): 8 distinguishable app-semantic hues,
+/// Node type colors (spec FR-4/§5): 12 distinguishable app-semantic hues,
 /// consistent app-wide, with light/dark variants — sourced from the asset
 /// catalog. Asset lookup falls back to system semantic colors when the compiled
 /// catalog is absent (SwiftPM test runs, previews in other bundles), so no
@@ -19,6 +19,10 @@ enum NodeTypeColor {
     }
 
     /// System-palette fallbacks (matched in hue to the asset variants).
+    /// Migration 008's four types: Provider = cyan (serving infrastructure),
+    /// Model = mint, ModelUsage = brown (a runtime event), AgentHarness =
+    /// gray (the tooling shell) — each distinguishable from the pre-existing
+    /// eight hues (FR-4).
     static func fallback(for type: NodeType) -> Color {
         switch type {
         case .actor: .orange
@@ -29,6 +33,10 @@ enum NodeTypeColor {
         case .concept: .green
         case .artifact: .pink
         case .repository: .yellow
+        case .provider: .cyan
+        case .model: .mint
+        case .modelUsage: .brown
+        case .agentHarness: .gray
         }
     }
 
@@ -63,19 +71,26 @@ enum NodeTypeColor {
 /// triple-direction rule holds — unlike co_mention's undirected affinity).
 /// Solid because it is live tenancy, not history — "tenancy rides the
 /// edge, never a re-mint" — so dashed stays lineage-only (`supersedes`,
-/// `parent`).
+/// `parent`). Migration 008: `instance_of` joins the actor family the same
+/// way — "harness identity, not tenancy" is still Actor-subject identity,
+/// orange and solid — while the three model-telemetry rels
+/// (`provider`, `model`, `activity`) form one mint family: structural
+/// usage edges, live provenance, never lineage. Migration 007's
+/// `references` (object-graph attachment to artifacts) groups with
+/// `produced` in the artifact-linkage family, pink and solid.
 enum EdgeColor {
     static func color(for rel: LinkRel) -> Color {
         switch rel {
-        case .actor, .actors, .operatedBy: .orange
+        case .actor, .actors, .operatedBy, .instanceOf: .orange
         case .project: .teal
         case .session, .parent: .indigo
         case .mentions, .about: .green
-        case .produced: .pink
+        case .produced, .references: .pink
         case .relatedTo, .partOf, .coMention: .blue
         case .discoveredIn: .purple
         case .supersedes: .red
         case .repository, .repositories: .yellow
+        case .provider, .model, .activity: .mint
         }
     }
 

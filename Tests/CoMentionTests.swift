@@ -40,9 +40,9 @@ struct CoMentionTests {
         #expect(project.source == "Session/s1")
         #expect(project.target == "Project/beta")
 
-        // The normative set is 16 rels (spec §3.2: + co_mention at migration
-        // 004, + operated_by at migration 006).
-        #expect(LinkRel.allCases.count == 16)
+        // The normative set is 21 rels (spec §3.2: + co_mention at migration
+        // 004, + operated_by at migration 006, + the four structural 008 rels).
+        #expect(LinkRel.allCases.count == 21)
         #expect(LinkRel(rawValue: "co_mention") == .coMention)
     }
 

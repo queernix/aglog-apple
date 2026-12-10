@@ -189,7 +189,7 @@ struct GraphAffordanceTests {
         let model = GraphModel(service: { service })
         await model.refresh()
         #expect(model.phase == .populated, "the menu's Refresh Graph fetched")
-        #expect(model.displayNodes.count == 14)
+        #expect(model.displayNodes.count == 33)
     }
 
     // MARK: - The visual binding regions (explode ⇄ collapse toggles them)
@@ -228,13 +228,13 @@ struct GraphAffordanceTests {
     @Test func regionsAreDeterministicAndCheapWithEveryGroupExploded() async {
         // The real graph's shape: 22 session groups, ALL exploded at once.
         let a = await loadedModel()
-        await a.setGrouping(.kind) // the fixture's 8 kind groups — explode every one
+        await a.setGrouping(.kind) // the fixture's 12 kind groups — explode every one
         for group in a.displayNodes where group.isSuper {
             a.toggleGroup(group.id)
         }
-        #expect(a.aggregation.explodedGroupIDs.count == 8)
+        #expect(a.aggregation.explodedGroupIDs.count == 12)
         let regions = a.explodedGroupRegions
-        #expect(regions.count == 8, "every exploded group has a region")
+        #expect(regions.count == 12, "every exploded group has a region")
         let anyEmpty = regions.contains { $0.memberPositions.isEmpty }
         #expect(!anyEmpty)
 

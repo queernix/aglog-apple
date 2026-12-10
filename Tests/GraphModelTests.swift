@@ -72,7 +72,7 @@ struct GraphModelTests {
 
     // MARK: - Fixture graph facts used by the assertions below
 
-    /// The vendored graph fixture: 14 nodes (4 Activity), 23 links.
+    /// The vendored graph fixture: 33 nodes (4 Activity), 50 links.
     private var fixtureGraph: GraphPayload {
         try! Fixtures.decode(GraphPayload.self, from: "graph.json")
     }
@@ -88,10 +88,10 @@ struct GraphModelTests {
         await model.load()
 
         #expect(model.phase == .populated)
-        #expect(model.visibleNodes.count == 14)
-        // 24 links: the migration-006 operated_by tenancy edge joined the
-        // fixture wire (cfa0cce).
-        #expect(model.visibleLinks.count == 24)
+        #expect(model.visibleNodes.count == 33)
+        // 50 links: the 008 corpus carries the four structural rels plus
+        // the ModelUsage→Session session rendering and a co_mention pair.
+        #expect(model.visibleLinks.count == 50)
         // Layout positions exist for every fetched node (normalized canvas).
         for node in graph.nodes {
             let position = try #require(model.position(of: node.id))
@@ -154,7 +154,7 @@ struct GraphModelTests {
         await model.load()
 
         model.setTypeVisible(.activity, false)
-        #expect(model.visibleNodes.count == 10) // 14 − 4 activities
+        #expect(model.visibleNodes.count == 29) // 33 − 4 activities
         #expect(model.visibleNodes.allSatisfy { $0.type != .activity })
 
         let visibleIDs = Set(model.visibleNodes.map(\.id))
@@ -166,8 +166,8 @@ struct GraphModelTests {
 
         // Toggling back restores the full graph.
         model.setTypeVisible(.activity, true)
-        #expect(model.visibleNodes.count == 14)
-        #expect(model.visibleLinks.count == 24)
+        #expect(model.visibleNodes.count == 33)
+        #expect(model.visibleLinks.count == 50)
     }
 
     @Test func danglingLinksAreTolerated() async throws {

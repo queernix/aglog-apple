@@ -161,6 +161,10 @@ private struct DocumentPresentationBuilder {
             case .actor: sections = actorSections()
             case .project: sections = projectSections()
             case .repository: sections = repositorySections()
+            case .provider: sections = providerSections()
+            case .model: sections = modelSections()
+            case .modelUsage: sections = modelUsageSections()
+            case .agentHarness: sections = agentHarnessSections()
             }
         } else {
             // Unknown/future @type: the view renders its existing generic
@@ -420,12 +424,17 @@ private struct DocumentPresentationBuilder {
             ))
         }
 
+        // Migration 008: harness identity — "the harness this agent actor runs"
+        // (spec §3.2), distinct from tenancy. Humans never carry one.
+        let instanceOf = firstNonEmpty([document.instanceOf])
+            ?? firstLinkTarget(from: document.id, rel: .instanceOf)
         let operatedBy = firstNonEmpty([document.operatedBy])
             ?? firstLinkTarget(from: document.id, rel: .operatedBy)
         let operates = unique(index.incoming(to: document.id, rel: .operatedBy).map(\.source))
             .filter { isType($0, .actor) || idPrefix($0) == "Actor" }
             .sorted()
         var groups: [DocumentPresentation.ReferenceGroup] = []
+        appendGroup("Instance of", [instanceOf].compactMap { $0 }, to: &groups)
         appendGroup("Operated by", [operatedBy].compactMap { $0 }, to: &groups)
         appendGroup("Operates", operates, to: &groups)
         if let section = referencesSection("actor.references", groups) {
@@ -535,6 +544,117 @@ private struct DocumentPresentationBuilder {
         appendGroup("Projects", projectIDs, to: &groups)
         appendGroup("Artifacts", artifactIDs, to: &groups)
         if let section = referencesSection("repository.references", groups) {
+            sections.append(section)
+        }
+        return sections
+    }
+
+    // MARK: Migration 008 sections (Provider, Model, ModelUsage, AgentHarness)
+
+    private func providerSections() -> [DocumentPresentation.Section] {
+        var sections: [DocumentPresentation.Section] = []
+        var facts: [DocumentPresentation.Fact] = []
+        if let name = nonEmpty(document.name) ?? nonEmpty(document.label) {
+            facts.append(.init(key: "name", title: "Name", value: name))
+        }
+        // Non-secret absolute URL (spec §3.2 — credentials are never stored).
+        if let endpoint = nonEmpty(document.endpoint) {
+            facts.append(.init(key: "endpoint", title: "Endpoint", value: endpoint, style: .monospaced))
+        }
+        if let kind = nonEmpty(document.kind) {
+            facts.append(.init(key: "kind", title: "Kind", value: kind))
+        }
+        if !facts.isEmpty {
+            sections.append(.init(id: "provider.facts", title: "Provider", content: .facts(facts)))
+        }
+
+        let servedModels = unique(index.incoming(to: document.id, rel: .provider).map(\.source))
+            .filter { isType($0, .model) || idPrefix($0) == "Model" }
+        var groups: [DocumentPresentation.ReferenceGroup] = []
+        appendGroup("Models", servedModels, to: &groups)
+        if let section = referencesSection("provider.references", groups) {
+            sections.append(section)
+        }
+        return sections
+    }
+
+    private func modelSections() -> [DocumentPresentation.Section] {
+        var sections: [DocumentPresentation.Section] = []
+        var facts: [DocumentPresentation.Fact] = []
+        if let name = nonEmpty(document.name) ?? nonEmpty(document.label) {
+            facts.append(.init(key: "name", title: "Name", value: name))
+        }
+        if !facts.isEmpty {
+            sections.append(.init(id: "model.facts", title: "Model", content: .facts(facts)))
+        }
+
+        let provider = firstNonEmpty([document.provider])
+            ?? firstLinkTarget(from: document.id, rel: .provider)
+        // A model's sessions derive ONLY through ModelUsage records (spec
+        // §3.2): "there is no direct Session → Model binding". Same reasoning
+        // as the other graph derivations: ride the materialized node field,
+        // fall back to the link.
+        let usageIDs = index.incoming(to: document.id, rel: .model).map(\.source)
+        let sessionIDs = usageIDs.map { usage in
+            index.node(usage)?.session ?? firstLinkTarget(from: usage, rel: .session)
+        }
+        var groups: [DocumentPresentation.ReferenceGroup] = []
+        appendGroup("Provider", [provider].compactMap { $0 }, to: &groups)
+        appendGroup("Used in sessions", unique(sessionIDs.compactMap { nonEmpty($0) }).sorted(), to: &groups)
+        if let section = referencesSection("model.references", groups) {
+            sections.append(section)
+        }
+        return sections
+    }
+
+    private func modelUsageSections() -> [DocumentPresentation.Section] {
+        var sections: [DocumentPresentation.Section] = []
+        var facts: [DocumentPresentation.Fact] = []
+        // Provider-specific free string (spec §3.2) — rendered verbatim, never
+        // normalized; absent when unknown.
+        if let reasoningLevel = nonEmpty(document.reasoningLevel) {
+            facts.append(.init(key: "reasoning_level", title: "Reasoning level", value: reasoningLevel))
+        }
+        if let at = nonEmpty(document.at) {
+            facts.append(.init(key: "at", title: "At", value: at))
+        }
+        if !facts.isEmpty {
+            sections.append(.init(id: "modelusage.details", title: "Details", content: .facts(facts)))
+        }
+
+        let model = firstNonEmpty([document.model])
+            ?? firstLinkTarget(from: document.id, rel: .model)
+        let session = firstNonEmpty([document.session])
+            ?? firstLinkTarget(from: document.id, rel: .session)
+        let activity = firstNonEmpty([document.activity])
+            ?? firstLinkTarget(from: document.id, rel: .activity)
+        var groups: [DocumentPresentation.ReferenceGroup] = []
+        appendGroup("Model", [model].compactMap { $0 }, to: &groups)
+        appendGroup("Session", [session].compactMap { $0 }, to: &groups)
+        appendGroup("Activity", [activity].compactMap { $0 }, to: &groups)
+        if let section = referencesSection("modelusage.references", groups) {
+            sections.append(section)
+        }
+        return sections
+    }
+
+    private func agentHarnessSections() -> [DocumentPresentation.Section] {
+        var sections: [DocumentPresentation.Section] = []
+        var facts: [DocumentPresentation.Fact] = []
+        if let name = nonEmpty(document.name) ?? nonEmpty(document.label) {
+            facts.append(.init(key: "name", title: "Name", value: name))
+        }
+        if !facts.isEmpty {
+            sections.append(.init(id: "agentharness.facts", title: "Agent harness", content: .facts(facts)))
+        }
+
+        // Harnesses are shared across humans (spec §3.2) — the instances list
+        // is every in-payload actor whose instance_of reaches this harness.
+        let instances = unique(index.incoming(to: document.id, rel: .instanceOf).map(\.source))
+            .filter { isType($0, .actor) || idPrefix($0) == "Actor" }
+        var groups: [DocumentPresentation.ReferenceGroup] = []
+        appendGroup("Instances", instances, to: &groups)
+        if let section = referencesSection("agentharness.references", groups) {
             sections.append(section)
         }
         return sections
@@ -686,6 +806,12 @@ private struct DocumentPresentationBuilder {
         case .repository: candidates = [document.name, document.label, index.label(for: document.id)]
         case .artifact: candidates = [document.label, document.name, index.label(for: document.id), document.path]
         case .session: candidates = [document.summary, document.label, index.label(for: document.id)]
+        case .provider: candidates = [document.name, document.label, index.label(for: document.id)]
+        case .model: candidates = [document.name, document.label, index.label(for: document.id)]
+        case .agentHarness: candidates = [document.name, document.label, index.label(for: document.id)]
+        // A usage is one use of one model — its display name is the used
+        // model's graph label (the /graph projection guarantees it).
+        case .modelUsage: candidates = [document.model.flatMap { index.label(for: $0) }, document.label, index.label(for: document.id)]
         case nil: candidates = [document.label, document.name, document.summary, document.statement, document.path]
         }
         return candidates.compactMap { value in

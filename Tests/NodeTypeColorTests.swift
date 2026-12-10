@@ -1,8 +1,9 @@
 import Testing
 import Foundation
+import SwiftUI
 @testable import Aglog
 
-/// Asset-catalog node-type colors (spec FR-4/§5/§6.2: 8 colors, light + dark
+/// Asset-catalog node-type colors (spec FR-4/§5/§6.2: 12 colors, light + dark
 /// variants, consistent naming) — a pure file-presence + naming test; color
 /// *rendering* is verified visually in the milestone checklists.
 @Suite("Node type colors")
@@ -39,6 +40,23 @@ struct NodeTypeColorTests {
         for type in NodeType.allCases {
             #expect(NodeTypeColor.assetName(for: type) == "NodeType" + type.rawValue)
         }
-        #expect(Set(NodeType.allCases.map { NodeTypeColor.assetName(for: $0) }).count == 8)
+        #expect(Set(NodeType.allCases.map { NodeTypeColor.assetName(for: $0) }).count == 12)
+    }
+
+    @Test func migration008FallbackColorsMatchTheirColorsetHues() {
+        // The four migration-008 types get family-consistent system-palette
+        // fallbacks (spec FR-4: 12 distinguishable hues, consistent app-wide):
+        // Provider = cyan (serving infrastructure), Model = mint, ModelUsage =
+        // brown (a runtime event), AgentHarness = gray (the tooling shell).
+        #expect(NodeTypeColor.fallback(for: .provider) == Color.cyan)
+        #expect(NodeTypeColor.fallback(for: .model) == Color.mint)
+        #expect(NodeTypeColor.fallback(for: .modelUsage) == Color.brown)
+        #expect(NodeTypeColor.fallback(for: .agentHarness) == Color.gray)
+        // Distinguishable from every pre-existing hue (FR-4's point).
+        let existing: [NodeType] = [.actor, .project, .session, .activity, .knowledge, .concept, .artifact, .repository]
+        let existingHues = Set(existing.map { NodeTypeColor.fallback(for: $0).description })
+        for type in [NodeType.provider, .model, .modelUsage, .agentHarness] {
+            #expect(!existingHues.contains(NodeTypeColor.fallback(for: type).description))
+        }
     }
 }

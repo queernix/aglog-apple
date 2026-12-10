@@ -131,23 +131,23 @@ struct GraphModelM26Tests {
 
         #expect(model.aggregation.mode == .semantic)
         #expect(model.groupingEpoch == epochBefore + 1)
-        // C1 (a1, Concept/sacct, k1, k2) and C2 (a2,a3,a4, Project/xdmod)
-        // fold into super-nodes; the 6 singleton nodes stay individual →
-        // 8 display items (concepts+projects embed post-migration-003).
-        #expect(model.displayNodes.count == 8)
+        // C1 (a1, Concept/sacct, k1, k2) and C2 (a2,a3,a4 + both projects)
+        // fold into super-nodes; the 24 singleton nodes stay individual →
+        // 26 display items (concepts/projects embed post-migration-003).
+        #expect(model.displayNodes.count == 26)
         let c1 = try #require(model.displayNodes.first { $0.id == "group:semantic:C1" })
         #expect(c1.isSuper)
         #expect(c1.label == "semantic cluster C1 — 1 activity · 2 knowledge")
         #expect(c1.memberCount == 4)
         let c2 = try #require(model.displayNodes.first { $0.id == "group:semantic:C2" })
-        #expect(c2.memberCount == 4)
+        #expect(c2.memberCount == 5)
         // The aggregated set feeds the SAME layout: every item positioned.
         for node in model.displayNodes {
             #expect(model.position(of: node.id) != nil, "no position for \(node.id)")
         }
         // The server's counts surface for the UI/tests.
-        #expect(model.semanticClusterCounts?.nodes == 14)
-        #expect(model.semanticClusterCounts?.clusters == 8)
+        #expect(model.semanticClusterCounts?.nodes == 33)
+        #expect(model.semanticClusterCounts?.clusters == 26)
 
         // Explode/collapse works exactly as with the structural modes: the
         // exploded cluster's members render individually around the super-
@@ -189,7 +189,7 @@ struct GraphModelM26Tests {
         // The mode stays where it was; the graph is untouched; the error is
         // friendly and retryable (spec §3.2: clients surface the 500).
         #expect(model.aggregation.mode == .none)
-        #expect(model.displayNodes.count == 14)
+        #expect(model.displayNodes.count == 33)
         #expect(model.groupingError?.contains("Semantic grouping is unavailable") == true)
         #expect(model.groupingError?.contains("vector index unavailable") == true, "the server's message rides along verbatim")
 
@@ -198,7 +198,7 @@ struct GraphModelM26Tests {
         await model.retrySemanticGrouping()
         #expect(model.aggregation.mode == .semantic)
         #expect(model.groupingError == nil)
-        #expect(model.displayNodes.count == 8)
+        #expect(model.displayNodes.count == 26)
     }
 
     @Test func kControlSendsPersistsAndRegroupsWhileSemanticIsActive() async throws {
@@ -228,7 +228,7 @@ struct GraphModelM26Tests {
         await model.setSemanticK(2)
         #expect(service.sentK == [3, 2])
         #expect(model.groupingEpoch == epoch + 1)
-        #expect(model.displayNodes.count == 8)
+        #expect(model.displayNodes.count == 26)
 
         // Default (0) omits the parameter on the wire — the server's k=5.
         await model.setSemanticK(0)
@@ -391,7 +391,7 @@ struct GraphModelM26Tests {
         await model.setGrouping(.kind)
         #expect(model.viewport == viewportBefore)
         #expect(model.aggregation.mode == .kind)
-        #expect(model.displayNodes.count == 8, "kind super-nodes without a fill transform")
+        #expect(model.displayNodes.count == 12, "kind super-nodes without a fill transform")
     }
 
     @Test func filledLayoutsAreDeterministic() async {
