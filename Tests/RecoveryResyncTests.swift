@@ -102,6 +102,30 @@ struct RecoveryResyncTests {
                 "the projects list must reload BEFORE the timeline guard reads the selection")
     }
 
+    /// The 2026-12-10 follow-up: the GRAPH is a stale-able Library surface
+    /// too (the sidebar groups Graph under Library) and the DEFAULT
+    /// destination — the (re)connect resync must heal it as well, not only
+    /// projects/timeline/corpus (the outage would leave the graph frozen
+    /// behind the same projects-only recovery). The graph refresh is the
+    /// FIRST line: it has no dependency on the projects reload, and
+    /// GraphModel.fetch shows its own honest loading skeleton when there
+    /// is no payload.
+    @Test func resyncHelperReloadsTheGraphSurfaceFirst() throws {
+        let code = Self.code(try Self.source("App/Views/ContentView.swift"))
+        let body = try Self.region(
+            from: "func resyncLibrarySurfaces",
+            to: "private var historyBanner",
+            in: code
+        )
+        #expect(body.contains("graphModel.refreshInPlace(source: \"reconnect\")"),
+                "the (re)connect recovery must reload the graph surface — the sidebar groups Graph under Library and the graph is the default destination")
+        // ORDER: the graph refresh runs FIRST, before the projects reload.
+        let graphAt = try #require(body.range(of: "graphModel.refreshInPlace")).lowerBound
+        let projectsAt = try #require(body.range(of: "loadProjects(")).lowerBound
+        #expect(graphAt < projectsAt,
+                "the graph refresh must be the resync's FIRST fetch — no dependency on the projects reload")
+    }
+
     /// The poll loop's state flip to `.connected` is the app's ONLY "the
     /// server is back" signal on the reconnect path — the handler must run
     /// the full recovery sequence, not the projects list alone (the outage
@@ -150,10 +174,54 @@ struct RecoveryResyncTests {
                 "the head-change timeline refresh must be in-place (no loading flip)")
         #expect(handler.contains("knowledgeScope == .allProjects"),
                 "a head change must re-read the All-Projects corpus when that scope is active")
-        #expect(handler.contains("destination != .knowledge"),
-                "when Knowledge is the ACTIVE destination refreshActiveView already reloaded the corpus — the guard mirrors the history-pin handler's")
+        #expect(handler.contains("!result.refreshedCorpus"),
+                "when the active pass already reloaded the corpus the sweep must not fetch it twice — the refreshedCorpus flag replaces the old destination != .knowledge guard (same intent, uniform across destinations)")
         #expect(handler.contains("loadAllKnowledge(preservingPhase: true)"),
                 "the head-change corpus refresh must be in-place (no loading flip)")
+    }
+
+    /// The 2026-12-10 follow-up (the duplicate-fetch coalescing): the
+    /// active-view refresh reports which surfaces it already reloaded, and
+    /// BOTH the revision-epoch and history-pin handlers skip the sweep
+    /// fetch for a surface the active pass just fetched — previously the
+    /// ACTIVE timeline (or per-project knowledge) was fetched twice
+    /// sequentially: once by refreshActiveView, once by the sweep.
+    @Test func activeRefreshHandlersCoalesceTheDuplicateSweepFetches() throws {
+        let code = Self.code(try Self.source("App/Views/ContentView.swift"))
+        #expect(code.contains("struct ActiveRefresh: Sendable"),
+                "refreshActiveView must report what it refreshed through a result struct the handlers can read")
+        #expect(code.contains("let landed: Bool"))
+        #expect(code.contains("let refreshedTimeline: Bool"))
+        #expect(code.contains("let refreshedCorpus: Bool"))
+        #expect(code.contains("-> ActiveRefresh"),
+                "refreshActiveView returns ActiveRefresh (was a bare Bool)")
+
+        let epochHandler = try Self.region(
+            from: ".onChange(of: appModel.revisionEpoch)",
+            to: ".onChange(of: historyModel.pinnedRef)",
+            in: code
+        )
+        let pinHandler = try Self.region(
+            from: ".onChange(of: historyModel.pinnedRef)",
+            to: "await inspectorModel.refreshStack()",
+            in: code
+        )
+        // BOTH handlers guard each sweep fetch by the matching flag.
+        for handler in [epochHandler, pinHandler] {
+            #expect(handler.contains("let result = await refreshActiveView(source:"),
+                    "the handler must capture the active-view refresh result")
+            #expect(handler.contains("hasSelectedProject, !result.refreshedTimeline"),
+                    "the timeline sweep must skip a surface the active pass already reloaded")
+            #expect(handler.contains("loadTimeline(preservingPhase: true)"),
+                    "the timeline sweep stays in-place (no loading flip)")
+            #expect(handler.contains("knowledgeScope == .allProjects, !result.refreshedCorpus"),
+                    "the corpus sweep must skip a surface the active pass already reloaded")
+            #expect(handler.contains("loadAllKnowledge(preservingPhase: true)"),
+                    "the corpus sweep stays in-place (no loading flip)")
+        }
+        // The notice gating moves onto the result struct (same meaning).
+        #expect(epochHandler.contains("if result.landed"),
+                "the Updated notice still gates on the active refresh landing")
     }
 
     /// TimelineView's on-arrival fetch previously skipped whenever a

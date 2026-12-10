@@ -231,18 +231,23 @@ struct ContentView: View {
         // another destination is visible still leaves fresh data at every
         // surface (the timeline's on-arrival fetch skips when a payload
         // exists; a stale payload otherwise survives until a manual retry).
+        // 2026-12-10 follow-up (the duplicate-fetch coalescing): each sweep
+        // is GUARDED by the active pass's result — a surface refreshActiveView
+        // already reloaded is not fetched twice (the refreshedCorpus flag
+        // replaces the old `destination != .knowledge` guard, same intent,
+        // uniform across destinations).
         .onChange(of: appModel.revisionEpoch) { _, _ in
             guard let revision = appModel.latestRevision else { return }
             Task { @MainActor in
-                let refreshed = await refreshActiveView(source: "live-refresh")
+                let result = await refreshActiveView(source: "live-refresh")
                 await libraryModel.loadProjects(preservingPhase: true)
-                if libraryModel.hasSelectedProject {
+                if libraryModel.hasSelectedProject, !result.refreshedTimeline {
                     await libraryModel.loadTimeline(preservingPhase: true)
                 }
-                if libraryModel.knowledgeScope == .allProjects, destination != .knowledge {
+                if libraryModel.knowledgeScope == .allProjects, !result.refreshedCorpus {
                     await libraryModel.loadAllKnowledge(preservingPhase: true)
                 }
-                if refreshed {
+                if result.landed {
                     showUpdatedNotice(for: revision)
                 }
             }
@@ -257,15 +262,15 @@ struct ContentView: View {
         .onChange(of: historyModel.pinnedRef) { _, _ in
             dismissUpdatedNotice()
             Task {
-                await refreshActiveView(source: "history")
+                let result = await refreshActiveView(source: "history")
                 await libraryModel.loadProjects(preservingPhase: true)
-                if libraryModel.hasSelectedProject {
+                if libraryModel.hasSelectedProject, !result.refreshedTimeline {
                     await libraryModel.loadTimeline(preservingPhase: true)
                 }
                 // FR-11: a pin change re-reads the All-Projects corpus too
                 // (even when another destination is active), so returning to
                 // Knowledge never shows the previous revision's set.
-                if libraryModel.knowledgeScope == .allProjects, destination != .knowledge {
+                if libraryModel.knowledgeScope == .allProjects, !result.refreshedCorpus {
                     await libraryModel.loadAllKnowledge(preservingPhase: true)
                 }
                 await inspectorModel.refreshStack()
@@ -273,51 +278,83 @@ struct ContentView: View {
         }
     }
 
+    /// The active-view refresh result (2026-12-10 follow-up): `landed`
+    /// keeps the existing notice-gating meaning (the active view's
+    /// refresh did not fail); the flags name the library surfaces this
+    /// pass already reloaded, so the handlers' stale-surface sweeps skip
+    /// them (no duplicate sequential fetch of the surface the user is
+    /// looking at). The flags are DELIBERATELY true even when the
+    /// refresh FAILED — the sweep must not re-attempt a just-failed
+    /// fetch; the failure surfaces through the surface's own banner.
+    private struct ActiveRefresh: Sendable {
+        let landed: Bool
+        let refreshedTimeline: Bool
+        let refreshedCorpus: Bool
+    }
+
     /// M2.12: the ACTIVE view's in-place refresh — the one path both the
     /// live-update revision change and the history pin/unpin drive. The
     /// graph keeps its picture on screen (no loading skeleton); the other
     /// destinations refresh through their own models the same way. Review
-    /// is the M4 placeholder (nothing to refresh). Returns whether the
-    /// active view's refresh LANDED (the notice gating; failures surface
+    /// is the M4 placeholder (nothing to refresh). Returns which surfaces
+    /// this pass refreshed (`ActiveRefresh`): `landed` is false when the
+    /// active view's refresh failed (the notice gating; failures surface
     /// through their own error states).
-    private func refreshActiveView(source: String) async -> Bool {
+    private func refreshActiveView(source: String) async -> ActiveRefresh {
         switch destination {
         case .graph:
             await graphModel.refreshInPlace(source: source)
-            if case .failed = graphModel.phase { return false }
-            return true
+            if case .failed = graphModel.phase {
+                return ActiveRefresh(landed: false, refreshedTimeline: false, refreshedCorpus: false)
+            }
+            return ActiveRefresh(landed: true, refreshedTimeline: false, refreshedCorpus: false)
         case .timeline:
-            guard libraryModel.hasSelectedProject else { return true }
+            guard libraryModel.hasSelectedProject else {
+                return ActiveRefresh(landed: true, refreshedTimeline: false, refreshedCorpus: false)
+            }
             await libraryModel.loadTimeline(preservingPhase: true)
-            if case .failed = libraryModel.timelinePhase { return false }
-            return true
+            if case .failed = libraryModel.timelinePhase {
+                return ActiveRefresh(landed: false, refreshedTimeline: true, refreshedCorpus: false)
+            }
+            return ActiveRefresh(landed: true, refreshedTimeline: true, refreshedCorpus: false)
         case .knowledge:
             if libraryModel.knowledgeScope == .allProjects {
                 // FR-20: no needs-project state — the corpus refresh is
                 // meaningful with no selected project.
                 await libraryModel.loadAllKnowledge(preservingPhase: true)
-                if case .failed = libraryModel.allKnowledgePhase { return false }
-                return true
+                if case .failed = libraryModel.allKnowledgePhase {
+                    return ActiveRefresh(landed: false, refreshedTimeline: false, refreshedCorpus: true)
+                }
+                return ActiveRefresh(landed: true, refreshedTimeline: false, refreshedCorpus: true)
             }
-            guard libraryModel.hasSelectedProject else { return true }
+            guard libraryModel.hasSelectedProject else {
+                return ActiveRefresh(landed: true, refreshedTimeline: false, refreshedCorpus: false)
+            }
             await libraryModel.loadTimeline(preservingPhase: true)
-            if case .failed = libraryModel.timelinePhase { return false }
-            return true
+            if case .failed = libraryModel.timelinePhase {
+                return ActiveRefresh(landed: false, refreshedTimeline: true, refreshedCorpus: false)
+            }
+            return ActiveRefresh(landed: true, refreshedTimeline: true, refreshedCorpus: false)
         case .review, nil:
-            return true
+            return ActiveRefresh(landed: true, refreshedTimeline: false, refreshedCorpus: false)
         }
     }
 
     /// 2026-12-09 daemon-outage report (the frozen timeline): a poll-loop
-    /// reconnection reloaded ONLY the projects list — the timeline and the
-    /// All-Projects corpus kept their last good (now stale) payloads
-    /// forever, with no failure banner and no timer to ever notice (the
-    /// user read the frozen surface as "logging stopped"). The (re)connect
-    /// recovery sequence reloads EVERY stale-able library surface: the
-    /// projects list first (a selection that vanished while the server was
-    /// down clears there, so the timeline guard below reads the honest
-    /// selection), then the timeline when a project is selected and the
-    /// All-Projects corpus when that scope is active — both IN PLACE
+    /// reconnection reloaded ONLY the projects list — the graph, the
+    /// timeline, and the All-Projects corpus kept their last good (now
+    /// stale) payloads forever, with no failure banner and no timer to
+    /// ever notice (the user read the frozen surface as "logging
+    /// stopped"). The (re)connect recovery sequence reloads EVERY
+    /// stale-able Library surface (the sidebar groups Graph under
+    /// Library): the GRAPH first (2026-12-10 follow-up — the default
+    /// destination, with no dependency on the projects reload;
+    /// GraphModel.fetch shows its honest loading skeleton when there is
+    /// no payload), then the projects list (a selection that vanished
+    /// while the server was down clears there, so the timeline guard
+    /// below reads the honest selection), then the timeline when a
+    /// project is selected and the All-Projects corpus when that scope
+    /// is active — those IN PLACE
     /// (`preservingPhase: true`): the visible content stays up with no
     /// loading flip, and a still-down server surfaces through each
     /// surface's own failure state (stale content under its banner). The
@@ -327,6 +364,7 @@ struct ContentView: View {
     /// NO new path around pins (the pinnedRef onChange handler remains
     /// the only pin-triggered refetch).
     private func resyncLibrarySurfaces() async {
+        await graphModel.refreshInPlace(source: "reconnect")
         await libraryModel.loadProjects()
         if libraryModel.hasSelectedProject {
             await libraryModel.loadTimeline(preservingPhase: true)

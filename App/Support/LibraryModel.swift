@@ -179,7 +179,8 @@ final class LibraryModel {
         }
     }
 
-    func retryProjects() async { await loadProjects() }
+    /// Preserving retry (FR-17): keeps visible content; the loader's guard shows the honest skeleton when there is none.
+    func retryProjects() async { await loadProjects(preservingPhase: true) }
 
     var selectedProject: ProjectSummary? {
         projects.first { $0.id == selectedProjectID }
@@ -242,7 +243,8 @@ final class LibraryModel {
         }
     }
 
-    func retryTimeline() async { await loadTimeline() }
+    /// Preserving retry (FR-17): keeps visible content; the loader's guard shows the honest skeleton when there is none.
+    func retryTimeline() async { await loadTimeline(preservingPhase: true) }
 
     // MARK: - FR-11 All-Projects knowledge (GET /knowledge)
 
@@ -393,7 +395,8 @@ final class LibraryModel {
         }
     }
 
-    func retryAllKnowledge() async { await loadAllKnowledge() }
+    /// Preserving retry (FR-17): keeps visible content; the loader's guard shows the honest skeleton when there is none.
+    func retryAllKnowledge() async { await loadAllKnowledge(preservingPhase: true) }
 
     private func rememberKnowledgeFilterOptions(from entries: [KnowledgeEntry]) {
         for entry in entries {

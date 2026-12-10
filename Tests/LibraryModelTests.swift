@@ -35,6 +35,10 @@ struct LibraryModelTests {
         var nextWorkstreamError: Error?
         var nextProjectsError: Error?
         var knowledgeResult: Result<[KnowledgeEntry], Error>?
+        /// Phase-capture hooks (the RecoveryResyncTests phasesAtCall
+        /// discipline): run at the start of each service call.
+        var onTimelineCall: (() -> Void)?
+        var onKnowledgeCall: (() -> Void)?
 
         func meta() async throws -> Meta {
             try Fixtures.decode(Meta.self, from: "meta.json")
@@ -63,6 +67,7 @@ struct LibraryModelTests {
         }
 
         func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline {
+            onTimelineCall?()
             timelineCalls.append(TimelineCall(project: project, days: days))
             if let error = nextTimelineError {
                 nextTimelineError = nil
@@ -85,6 +90,7 @@ struct LibraryModelTests {
         }
 
         func fetchKnowledge(project: String?, concept: String?, actor: String?, days: Int?, q: String?, ref: String?) async throws -> [KnowledgeEntry] {
+            onKnowledgeCall?()
             knowledgeCalls.append(KnowledgeCall(
                 project: project, concept: concept, actor: actor,
                 days: days, q: q, ref: ref
@@ -223,6 +229,65 @@ struct LibraryModelTests {
         // Retry recovers to populated (no relaunch).
         await library.retryTimeline()
         #expect(library.timelinePhase == .populated)
+    }
+
+    // MARK: - FR-17 preserving retries (2026-12-10 follow-up: the retry
+    // wrappers must not flip a loading skeleton over stale content)
+
+    /// retryTimeline over a stale payload under the failure banner must NOT
+    /// flip to .loading (FR-17): the phase at the service call stays
+    /// .failed — the stale content stays visible — then heals to .populated.
+    @Test func retryTimelinePreservesStaleContentUnderTheFailureBanner() async throws {
+        let service = RecordingService()
+        let library = makeLibrary(service)
+        await library.selectProject("Project/xdmod")
+        #expect(library.timelinePhase == .populated)
+
+        // The outage shape: a refresh fails OVER the visible payload
+        // (stale-under-banner, FR-17).
+        service.nextTimelineError = AglogAPIError(
+            code: .serverError, message: "boom", httpStatusCode: 500
+        )
+        await library.loadTimeline(preservingPhase: true)
+        guard case .failed = library.timelinePhase else {
+            Issue.record("expected .failed after the failed in-place refresh")
+            return
+        }
+        #expect(library.timeline != nil, "the stale payload stays visible under the banner")
+
+        // The retry: the phase AT the service call must stay .failed — no
+        // loading flip over the stale content.
+        let failedPhase = library.timelinePhase
+        var phasesAtCall: [LibraryModel.TimelinePhase] = []
+        service.onTimelineCall = { phasesAtCall.append(library.timelinePhase) }
+        await library.retryTimeline()
+        #expect(phasesAtCall == [failedPhase],
+                "retry over stale content must not flip the loading skeleton (FR-17)")
+        #expect(library.timelinePhase == .populated, "the retry heals the surface")
+    }
+
+    /// retryTimeline with NO payload (a failed fetch, timeline == nil) shows
+    /// the honest loading skeleton: the loader's own guard flips to .loading
+    /// exactly when there is nothing to preserve.
+    @Test func retryTimelineWithNoPayloadShowsTheHonestLoadingSkeleton() async throws {
+        let service = RecordingService()
+        service.nextTimelineError = AglogAPIError(
+            code: .serverError, message: "boom", httpStatusCode: 500
+        )
+        let library = makeLibrary(service)
+        await library.selectProject("Project/xdmod")
+        guard case .failed = library.timelinePhase else {
+            Issue.record("expected .failed after the first fetch")
+            return
+        }
+        #expect(library.timeline == nil, "no payload was ever fetched")
+
+        var phasesAtCall: [LibraryModel.TimelinePhase] = []
+        service.onTimelineCall = { phasesAtCall.append(library.timelinePhase) }
+        await library.retryTimeline()
+        #expect(phasesAtCall == [.loading],
+                "retry with nothing to preserve shows the honest loading skeleton")
+        #expect(library.timelinePhase == .populated, "the retry heals the surface")
     }
 
     @Test func timelineEmptyWindowIsADesignedState() async throws {
@@ -410,6 +475,36 @@ struct LibraryModelTests {
         service.knowledgeResult = nil // back to the fixture
         await library.retryAllKnowledge()
         #expect(library.allKnowledgePhase == .populated)
+    }
+
+    /// The same no-flip property for retryAllKnowledge over a stale corpus
+    /// (2026-12-10 follow-up): the phase at the service call stays .failed
+    /// under the failure banner, then the retry heals.
+    @Test func retryAllKnowledgePreservesStaleCorpusUnderTheFailureBanner() async throws {
+        let service = RecordingService()
+        let library = makeLibrary(service)
+        await library.setKnowledgeScope(.allProjects)
+        #expect(library.allKnowledgePhase == .populated)
+        #expect(!library.allKnowledge.isEmpty)
+
+        service.knowledgeResult = .failure(AglogAPIError(
+            code: .serverError, message: "knowledge boom", httpStatusCode: 500
+        ))
+        await library.loadAllKnowledge(preservingPhase: true)
+        guard case .failed = library.allKnowledgePhase else {
+            Issue.record("expected .failed after the failed in-place refresh")
+            return
+        }
+        #expect(!library.allKnowledge.isEmpty, "the stale corpus stays visible under the banner")
+
+        let failedPhase = library.allKnowledgePhase
+        var phasesAtCall: [LibraryModel.AllKnowledgePhase] = []
+        service.onKnowledgeCall = { phasesAtCall.append(library.allKnowledgePhase) }
+        service.knowledgeResult = nil // back to the fixture
+        await library.retryAllKnowledge()
+        #expect(phasesAtCall == [failedPhase],
+                "retry over the stale corpus must not flip the loading skeleton (FR-17)")
+        #expect(library.allKnowledgePhase == .populated, "the retry heals the corpus")
     }
 
     @Test func allKnowledgeCarriesTheCurrentRevisionPin() async throws {

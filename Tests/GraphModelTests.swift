@@ -17,6 +17,10 @@ struct GraphModelTests {
 
         var graphResult: Result<GraphPayload, Error>
 
+        /// Phase-capture hook (the RecoveryResyncTests phasesAtCall
+        /// discipline): run at the start of each graph call.
+        var onGraphCall: (() -> Void)?
+
         init(graphResult: Result<GraphPayload, Error> = .success(try! Fixtures.decode(
             GraphPayload.self, from: "graph.json"
         ))) {
@@ -29,6 +33,7 @@ struct GraphModelTests {
 
         func revisions(limit: Int?) async throws -> [RevisionInfo] { [] }
         func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload {
+            onGraphCall?()
             graphCalls.append((days, project))
             return try graphResult.get()
         }
@@ -123,6 +128,44 @@ struct GraphModelTests {
         // Spec §3.1: the envelope message renders verbatim.
         #expect(message.contains("Project/p1 not found"))
         #expect(message.contains("not_found"))
+    }
+
+    // MARK: - M2.12 in-place refresh (the reconnect resync's graph heal)
+
+    /// The 2026-12-10 resync follow-up drives `refreshInPlace(source:)` on a
+    /// poll-driven reconnect (resyncLibrarySurfaces' first line) — this pins
+    /// the model-level heal property the wiring depends on: a FAILED graph
+    /// fetch heals IN PLACE, the stale picture visible throughout (the
+    /// timeline heal pin's mirror, RecoveryResyncTests). A regression pin,
+    /// not a RED driver: the primitive already existed; this suite had no
+    /// refreshInPlace coverage.
+    @Test func refreshInPlaceHealsAFailedFetchKeepingThePayloadVisible() async throws {
+        let service = StubGraphService()
+        let model = makeModel(service: service)
+        await model.load()
+        #expect(model.phase == .populated)
+        #expect(model.payload != nil)
+
+        // The outage shape: a refresh while the server is down fails OVER
+        // the visible payload (stale-under-banner, FR-17).
+        service.graphResult = .failure(URLError(.cannotConnectToHost))
+        await model.refreshInPlace(source: "test")
+        guard case .failed = model.phase else {
+            Issue.record("the outage refresh must surface the failure")
+            return
+        }
+        #expect(model.payload != nil, "the stale picture stays visible under the failure banner")
+
+        // The reconnect refetch — the exact call resyncLibrarySurfaces makes.
+        let failedPhase = model.phase
+        var phasesAtCall: [GraphModel.Phase] = []
+        service.onGraphCall = { phasesAtCall.append(model.phase) }
+        service.graphResult = .success(fixtureGraph)
+        await model.refreshInPlace(source: "test")
+
+        #expect(phasesAtCall == [failedPhase],
+                "the in-place heal never flips the loading skeleton over the stale picture")
+        #expect(model.phase == .populated)
     }
 
     // MARK: - FR-6 filters
