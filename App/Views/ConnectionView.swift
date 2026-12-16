@@ -68,6 +68,9 @@ struct ConnectionView: View {
                 if appModel.state == .connecting {
                     ProgressView().controlSize(.small)
                 }
+                if let launcher, launcher.isAvailable {
+                    ServerLaunchStatusView(phase: launcher.phase)
+                }
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -105,15 +108,15 @@ struct ConnectionView: View {
     }
 
     /// FR-18: Start server alongside Reconnect. Hidden when the launcher is
-    /// unavailable or the private child already runs; a spinner replaces it
-    /// while starting.
+    /// unavailable or the private child already runs; the shared
+    /// `ServerLaunchStatusView` in the status section shows progress while
+    /// starting (and the failure text when it fails).
     @ViewBuilder
     private var startServerControl: some View {
         if let launcher, launcher.isAvailable {
             switch launcher.phase {
             case .starting:
-                ProgressView()
-                    .controlSize(.small)
+                EmptyView()
             case .idle, .failed:
                 Button("Start server") {
                     Task { await launcher.start() }

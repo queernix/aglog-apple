@@ -183,7 +183,8 @@ struct GraphView: View {
                     },
                     secondaryActionTitle: startServerTitle,
                     secondaryAction: { startServer() },
-                    secondaryActionInProgress: startServerInProgress
+                    secondaryActionInProgress: startServerInProgress,
+                    launchStatus: launcher?.phase
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -257,7 +258,8 @@ struct GraphView: View {
                     action: { Task { await appModel.probeOnce() } },
                     secondaryActionTitle: startServerTitle,
                     secondaryAction: { startServer() },
-                    secondaryActionInProgress: startServerInProgress
+                    secondaryActionInProgress: startServerInProgress,
+                    launchStatus: launcher?.phase
                 )
             }
             // The graph-fetch failure banner appears only over previously
@@ -296,7 +298,8 @@ struct GraphView: View {
         action: @escaping () -> Void,
         secondaryActionTitle: String? = nil,
         secondaryAction: (() -> Void)? = nil,
-        secondaryActionInProgress: Bool = false
+        secondaryActionInProgress: Bool = false,
+        launchStatus: ServerLauncher.Phase? = nil
     ) -> some View {
         // 2026-12-02 user report ("that error banner was copyable"): the
         // graph banners are the SAME construction as `StateBanner` — one
@@ -310,7 +313,8 @@ struct GraphView: View {
             action: action,
             secondaryActionTitle: secondaryActionTitle,
             secondaryAction: secondaryAction,
-            secondaryActionInProgress: secondaryActionInProgress
+            secondaryActionInProgress: secondaryActionInProgress,
+            launchStatus: launchStatus
         )
     }
 
@@ -1435,6 +1439,7 @@ struct GraphErrorState: View {
     var secondaryActionTitle: String? = nil
     var secondaryAction: (() -> Void)? = nil
     var secondaryActionInProgress: Bool = false
+    var launchStatus: ServerLauncher.Phase? = nil
 
     /// What the error state's Copy affordance lands on the pasteboard: the
     /// FULL verbatim message — multi-line DecodingError text included
@@ -1456,15 +1461,22 @@ struct GraphErrorState: View {
                     .foregroundStyle(.tertiary)
             }
         } actions: {
-            HStack(spacing: 8) {
-                Button("Retry", action: retry)
-                    .buttonStyle(.borderedProminent)
-                if secondaryActionInProgress {
-                    ProgressView()
-                        .controlSize(.small)
-                } else if let secondaryActionTitle, let secondaryAction {
-                    Button(secondaryActionTitle, action: secondaryAction)
-                        .buttonStyle(.bordered)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button("Retry", action: retry)
+                        .buttonStyle(.borderedProminent)
+                    if secondaryActionInProgress {
+                        if launchStatus == nil {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    } else if let secondaryActionTitle, let secondaryAction {
+                        Button(secondaryActionTitle, action: secondaryAction)
+                            .buttonStyle(.bordered)
+                    }
+                }
+                if let launchStatus {
+                    ServerLaunchStatusView(phase: launchStatus)
                 }
             }
         }

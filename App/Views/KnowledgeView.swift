@@ -127,7 +127,8 @@ struct KnowledgeView: View {
                     },
                     secondaryActionTitle: startServerTitle,
                     secondaryAction: { startServer() },
-                    secondaryActionInProgress: startServerInProgress
+                    secondaryActionInProgress: startServerInProgress,
+                    launchStatus: launcher?.phase
                 )
             }
         }
@@ -268,7 +269,8 @@ struct KnowledgeView: View {
                     },
                     secondaryActionTitle: startServerTitle,
                     secondaryAction: { startServer() },
-                    secondaryActionInProgress: startServerInProgress
+                    secondaryActionInProgress: startServerInProgress,
+                    launchStatus: launcher?.phase
                 )
             }
         }
@@ -552,7 +554,8 @@ struct KnowledgeView: View {
                     action: { Task { await appModel.probeOnce() } },
                     secondaryActionTitle: startServerTitle,
                     secondaryAction: { startServer() },
-                    secondaryActionInProgress: startServerInProgress
+                    secondaryActionInProgress: startServerInProgress,
+                    launchStatus: launcher?.phase
                 )
             }
             if model.knowledgeScope == .perProject,

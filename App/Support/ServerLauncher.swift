@@ -91,6 +91,15 @@ final class ServerLauncher {
     /// Bumped by stop() so an in-flight start() can abandon cleanly instead
     /// of spawning/retrying after the user asked for a stop.
     private var lifecycleEpoch = 0
+    /// Set by quit cleanup. A start() suspended in a readiness probe must
+    /// not resume into another spawn or publish `.running` after the app has
+    /// begun terminating (the child has already been killed at that point).
+    private var isTerminating = false
+    /// The center the quit observer is registered on. Production uses
+    /// `.default`; tests inject a private center so posting
+    /// `NSApplication.willTerminateNotification` cannot disturb other
+    /// launchers running concurrently in the same test process.
+    private let notificationCenter: NotificationCenter
 
     init(
         config: AppConfig,
@@ -104,7 +113,8 @@ final class ServerLauncher {
         maxStartAttempts: Int = 2,
         readinessDeadline: Duration = .seconds(10),
         pollInterval: Duration = .milliseconds(200),
-        childEnvironment: @escaping () -> [String: String] = { ProcessInfo.processInfo.environment }
+        childEnvironment: @escaping () -> [String: String] = { ProcessInfo.processInfo.environment },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.config = config
         self.portProvider = portProvider
@@ -124,6 +134,7 @@ final class ServerLauncher {
         self.readinessDeadline = readinessDeadline
         self.pollInterval = pollInterval
         self.childEnvironment = childEnvironment
+        self.notificationCenter = notificationCenter
         registerQuitCleanup()
     }
 
@@ -134,6 +145,7 @@ final class ServerLauncher {
     /// FRESH dynamic port; a child that exits early or never answers `/meta`
     /// is terminated before the retry.
     func start() async {
+        guard !isTerminating else { return }
         switch phase {
         case .idle, .failed:
             break
@@ -154,11 +166,17 @@ final class ServerLauncher {
         let attempts = max(1, maxStartAttempts)
 
         for attempt in 1...attempts {
-            guard epoch == lifecycleEpoch else { return }
+            guard !isTerminating, epoch == lifecycleEpoch else { return }
 
             let port: Int
             do {
-                port = try portProvider()
+                guard let allocated = try allocatePortAvoidingConfiguredServer() else {
+                    config.runtimeEndpoint = nil
+                    let configuredPort = config.baseURL?.port.map(String.init) ?? "unknown"
+                    phase = .failed("Could not allocate a loopback port different from the configured server port \(configuredPort) after 6 attempts")
+                    return
+                }
+                port = allocated
             } catch {
                 config.runtimeEndpoint = nil
                 phase = .failed("Could not allocate a loopback port: \(error)")
@@ -194,7 +212,7 @@ final class ServerLauncher {
             let url = URL(string: "http://127.0.0.1:\(port)")!
             let probeToken = token.isEmpty ? nil : token
             let ready = await waitUntilReady(child: child, url: url, token: probeToken)
-            guard epoch == lifecycleEpoch else { return }
+            guard !isTerminating, epoch == lifecycleEpoch else { return }
 
             if ready && child.isRunning && !childDidExit {
                 config.runtimeEndpoint = url
@@ -225,6 +243,23 @@ final class ServerLauncher {
         }
     }
 
+    /// The dynamic port must never equal the configured server's port: the
+    /// private child shadows the configured Base URL while it runs, and a
+    /// matching port would make Stop/child-death restore the same endpoint
+    /// instead of the user's server. Re-roll up to five times after the
+    /// initial probe; nil means every candidate collided.
+    private func allocatePortAvoidingConfiguredServer() throws -> Int? {
+        let configuredPort = config.baseURL?.port
+        var candidate = try portProvider()
+        guard configuredPort != nil else { return candidate }
+        if candidate != configuredPort { return candidate }
+        for _ in 0..<5 {
+            candidate = try portProvider()
+            if candidate != configuredPort { return candidate }
+        }
+        return nil
+    }
+
     /// Terminates the child (SIGTERM, escalating to SIGKILL after ~5 s),
     /// returns to `.idle`, and clears the runtime endpoint so the user's
     /// persisted Base URL resumes.
@@ -250,6 +285,57 @@ final class ServerLauncher {
 
     // MARK: - Child lifecycle
 
+    private enum ProbeRaceResult: Sendable {
+        case completed(Bool)
+        case timedOut
+        case cancelled
+    }
+
+    /// Race one health probe against the attempt's REMAINING deadline. The
+    /// loser is cancelled; the production probe is URLSession-based and
+    /// cancellation-cooperative, so a slow `/meta` cannot stretch the
+    /// readiness deadline (URLSession's own default is 60 s).
+    private func probeWithinDeadline(
+        url: URL,
+        token: String?,
+        deadline: ContinuousClock.Instant
+    ) async -> ProbeRaceResult {
+        return await withTaskGroup(of: ProbeRaceResult.self) { group in
+            let probeTask = Task { @MainActor in
+                await self.healthProbe(url, token)
+            }
+            group.addTask {
+                await withTaskCancellationHandler {
+                    .completed(await probeTask.value)
+                } onCancel: {
+                    probeTask.cancel()
+                }
+            }
+            group.addTask {
+                do {
+                    let remaining = ContinuousClock().now.duration(to: deadline)
+                    if remaining > .zero {
+                        try await Task.sleep(for: remaining)
+                    }
+                    return .timedOut
+                } catch {
+                    return .cancelled
+                }
+            }
+            while let result = await group.next() {
+                switch result {
+                case .completed, .timedOut:
+                    group.cancelAll()
+                    return result
+                case .cancelled:
+                    group.cancelAll()
+                    return .cancelled
+                }
+            }
+            return .cancelled
+        }
+    }
+
     private func waitUntilReady(
         child: any ServerProcess,
         url: URL,
@@ -257,12 +343,23 @@ final class ServerLauncher {
     ) async -> Bool {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: readinessDeadline)
-        while true {
+        while !Task.isCancelled {
             if !child.isRunning { return false }
-            if await healthProbe(url, token) { return true }
-            if clock.now >= deadline { return false }
-            try? await Task.sleep(for: pollInterval)
+            let now = clock.now
+            if now >= deadline { return false }
+            switch await probeWithinDeadline(url: url, token: token, deadline: deadline) {
+            case .completed(true):
+                return true
+            case .completed(false):
+                break
+            case .timedOut, .cancelled:
+                return false
+            }
+            let remainingAfterProbe = clock.now.duration(to: deadline)
+            if remainingAfterProbe <= .zero { return false }
+            try? await Task.sleep(for: min(pollInterval, remainingAfterProbe))
         }
+        return false
     }
 
     /// Unexpected child death while `.running`: return to `.idle` (the user
@@ -288,8 +385,10 @@ final class ServerLauncher {
         if let tail = (child as? StderrProviding)?.stderrTail {
             var text = tail.trimmingCharacters(in: .whitespacesAndNewlines)
             // The token is a secret: never echo it into a failure message,
-            // even if the child wrote its argv to stderr.
-            if !token.isEmpty {
+            // even if the child wrote its argv to stderr. Very short
+            // tokens are not redacted — replacing every "a" (for example)
+            // would shred the diagnostic without protecting a real secret.
+            if token.count >= 6 {
                 text = text.replacingOccurrences(of: token, with: "<redacted>")
             }
             if !text.isEmpty {
@@ -380,7 +479,7 @@ final class ServerLauncher {
     // MARK: - Quit cleanup
 
     private func registerQuitCleanup() {
-        willTerminateObserver = AppProcessLifetime.observeWillTerminate { [weak self] in
+        willTerminateObserver = AppProcessLifetime.observeWillTerminate(notificationCenter: notificationCenter) { [weak self] in
             self?.terminateChildForApplicationExit()
         }
     }
@@ -389,6 +488,9 @@ final class ServerLauncher {
     /// gone before this process exits, or it is orphaned. SIGTERM is followed
     /// by a bounded poll and a real SIGKILL for anything still alive.
     private func terminateChildForApplicationExit() {
+        isTerminating = true
+        lifecycleEpoch += 1
+        config.runtimeEndpoint = nil
         let children = Array(liveChildProcesses.values)
         self.child = nil
         guard !children.isEmpty else { return }
@@ -568,7 +670,8 @@ final class ServerLauncher {
         maxStartAttempts: Int = 2,
         readinessDeadline: Duration = .seconds(10),
         pollInterval: Duration = .milliseconds(200),
-        childEnvironment: @escaping () -> [String: String] = { ProcessInfo.processInfo.environment }
+        childEnvironment: @escaping () -> [String: String] = { ProcessInfo.processInfo.environment },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.config = config
         self.portProvider = portProvider

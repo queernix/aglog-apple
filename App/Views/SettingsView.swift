@@ -97,7 +97,7 @@ private struct SettingsConfigForm: View {
                         .accessibilityIdentifier("settings.tokenStoreError")
                 }
             }
-            Section("Launch") {
+            Section {
                 TextField("aglog binary path (empty = auto-probe)", text: $config.binaryPathOverride)
                 if let resolved = resolvedBinary {
                     LabeledContent("Auto-probe resolves", value: resolved.path)
@@ -116,9 +116,18 @@ private struct SettingsConfigForm: View {
                         Button("Stop") {
                             Task { await launcher.stop() }
                         }
-                        .disabled(!serverIsRunning)
+                        .disabled(!canStopServer)
                     }
                 }
+            } header: {
+                Text("Launch")
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("The private server inherits the app's environment. Finder launches get the system environment, not your shell profile.")
+                    Text("If the app is force-quit or crashes, the private server may keep running.")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             Section("Default time window") {
                 Picker("Window", selection: $config.defaultDays) {
@@ -158,10 +167,12 @@ private struct SettingsConfigForm: View {
         }
     }
 
-    private var serverIsRunning: Bool {
+    private var canStopServer: Bool {
         guard let launcher else { return false }
-        if case .running = launcher.phase { return true }
-        return false
+        switch launcher.phase {
+        case .starting, .running: return true
+        case .idle, .failed: return false
+        }
     }
 }
 

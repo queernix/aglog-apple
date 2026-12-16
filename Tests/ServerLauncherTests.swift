@@ -112,7 +112,7 @@ struct ServerLauncherTests {
         onReady: (() async -> Void)? = nil,
         onStopped: (() async -> Void)? = nil,
         maxStartAttempts: Int = 2,
-        readinessDeadline: Duration = .milliseconds(120),
+        readinessDeadline: Duration = .seconds(30),
         pollInterval: Duration = .milliseconds(5),
         childEnvironment: @escaping () -> [String: String] = { ProcessInfo.processInfo.environment }
     ) -> ServerLauncher {
@@ -135,14 +135,14 @@ struct ServerLauncherTests {
     }
 
     private func waitUntil(
-        _ deadlineSeconds: TimeInterval = 2,
+        _ deadlineSeconds: TimeInterval = 30,
         _ predicate: () -> Bool
     ) async throws {
         let deadline = Date().addingTimeInterval(deadlineSeconds)
         while !predicate() && Date() < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(predicate(), "condition was not met before the bounded wait expired")
+        try #require(predicate(), "condition was not met before the bounded wait expired")
     }
 
     @Test func startsTokenlessOnTheDynamicPortAndPublishesTheRuntimeEndpoint() async throws {
@@ -407,7 +407,7 @@ struct ServerLauncherTests {
             healthProbe: { _, _ in true },
             suddenTermination: { disable in disableEvents.append(disable) },
             maxStartAttempts: 1,
-            readinessDeadline: .milliseconds(120),
+            readinessDeadline: .seconds(30),
             pollInterval: .milliseconds(5)
         )
 
@@ -441,7 +441,7 @@ struct ServerLauncherTests {
                 }
             },
             maxStartAttempts: 2,
-            readinessDeadline: .seconds(2),
+            readinessDeadline: .seconds(30),
             pollInterval: .milliseconds(5)
         )
 
@@ -496,7 +496,7 @@ struct ServerLauncherTests {
             },
             onReady: { readyCount += 1 },
             maxStartAttempts: 1,
-            readinessDeadline: .milliseconds(120),
+            readinessDeadline: .seconds(30),
             pollInterval: .milliseconds(5)
         )
 

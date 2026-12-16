@@ -14,9 +14,10 @@ enum AppProcessLifetime {
     /// Registers the app's will-terminate hook; the launcher terminates its
     /// child synchronously from `handler`.
     static func observeWillTerminate(
+        notificationCenter: NotificationCenter = .default,
         _ handler: @escaping @MainActor () -> Void
     ) -> NSObjectProtocol {
-        NotificationCenter.default.addObserver(
+        notificationCenter.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
             queue: .main
@@ -99,6 +100,9 @@ struct AglogApp: App {
         // in the token field) — never per keystroke. An EMPTY-token Connect
         // resets the connection surface instead (no fetch).
         model.refetchGraph = { Task { await graph.load() } }
+        model.resyncGraphSurface = { [weak graph] in
+            await graph?.refreshInPlace(source: "endpoint-change")
+        }
         _inspectorModel = State(initialValue: InspectorModel(
             service: { model.service },
             revisionRef: { history.pinnedRef }
@@ -113,17 +117,28 @@ struct AglogApp: App {
         library.savePanelPresenter = WorkstreamSavePanel.present
         #endif
         _libraryModel = State(initialValue: library)
+        model.resyncLibrarySurfaces = { [weak library] in
+            guard let library else { return }
+            await library.loadProjects()
+            if library.hasSelectedProject {
+                await library.loadTimeline(preservingPhase: true)
+            }
+            if library.knowledgeScope == .allProjects {
+                await library.loadAllKnowledge(preservingPhase: true)
+            }
+        }
         // FR-18: the launcher needs the SAME AppConfig as the models. It
-        // writes `runtimeEndpoint` on readiness; probeOnce then flips the
-        // connection state and the existing resync heals every surface.
+        // writes `runtimeEndpoint` on readiness; the explicit endpoint-change
+        // resync below re-probes and heals every surface even when the state
+        // never leaves `.connected` (reachable -> reachable shadowing).
         // Token-at-launch is captured by the launcher — changing the token
         // while the private server runs requires Stop/Start (v1 limitation).
         let serverLauncher = ServerLauncher(config: config)
         serverLauncher.onReady = { [weak model] in
-            await model?.probeOnce()
+            await model?.resyncAfterEndpointChange()
         }
         serverLauncher.onStopped = { [weak model] in
-            await model?.probeOnce()
+            await model?.resyncAfterEndpointChange()
         }
         _launcher = State(initialValue: serverLauncher)
         // M2.8 evidence pass: the FIRST line of every log session identifies

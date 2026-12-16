@@ -46,6 +46,24 @@ struct ServerLaunchWiringTests {
         let libraryError = try Self.region(from: "struct LibraryErrorState", to: "struct ListSkeleton", in: code)
         #expect(libraryError.contains("secondaryActionTitle"))
         #expect(libraryError.contains("secondaryAction"))
+        #expect(libraryError.contains("launchStatus"))
+        #expect(libraryError.contains("ServerLaunchStatusView"))
+    }
+
+    @Test func sharedLauncherStatusViewRendersStartingAndFailedPhases() throws {
+        let code = try Self.code("App/Views/EmptyErrorStates.swift")
+        let status = try Self.region(
+            from: "struct ServerLaunchStatusView",
+            to: "struct StateBanner",
+            in: code
+        )
+        #expect(status.contains("case .starting"))
+        #expect(status.contains("ProgressView"))
+        #expect(status.contains("case .failed"))
+        #expect(status.contains("CopyableMessageText"))
+        let banner = try Self.region(from: "struct StateBanner", to: "struct LibraryErrorState", in: code)
+        #expect(banner.contains("launchStatus"))
+        #expect(banner.contains("ServerLaunchStatusView"))
     }
 
     // MARK: - Library surfaces
@@ -57,6 +75,7 @@ struct ServerLaunchWiringTests {
         let banners = try Self.region(from: "private var banners", to: "private func dateText", in: code)
         #expect(banners.contains("secondaryActionTitle"))
         #expect(banners.contains("secondaryAction"))
+        #expect(banners.contains("launchStatus"))
         let fullScreen = try Self.region(from: "LibraryErrorState(", to: "private var needsProjectState", in: code)
         #expect(fullScreen.contains("secondaryActionTitle"))
         #expect(fullScreen.contains("secondaryAction"))
@@ -69,6 +88,7 @@ struct ServerLaunchWiringTests {
         let banners = try Self.region(from: "private var banners", to: "struct KnowledgeRow", in: code)
         #expect(banners.contains("secondaryActionTitle"))
         #expect(banners.contains("secondaryAction"))
+        #expect(banners.contains("launchStatus"))
         // Both full-screen LibraryErrorState sites (per-project + All Projects).
         let first = try Self.region(from: "LibraryErrorState(", to: "private var needsProjectState", in: code)
         #expect(first.contains("secondaryActionTitle"))
@@ -85,6 +105,10 @@ struct ServerLaunchWiringTests {
         let banners = try Self.region(from: "private var banners", to: "private func banner(", in: code)
         #expect(banners.contains("secondaryActionTitle"))
         #expect(banners.contains("secondaryAction"))
+        #expect(banners.contains("launchStatus"))
+        let bannerHelper = try Self.region(from: "private func banner(", to: "private var canvasBody", in: code)
+        #expect(bannerHelper.contains("launchStatus"))
+        #expect(bannerHelper.contains("StateBanner("))
         let errorState = try Self.region(from: "struct GraphErrorState", to: "struct GraphLoadingSkeleton", in: code)
         #expect(errorState.contains("secondaryActionTitle"))
         #expect(errorState.contains("secondaryAction"))
@@ -97,17 +121,42 @@ struct ServerLaunchWiringTests {
         let status = try Self.region(from: "private var statusSection", to: "private var graphSection", in: code)
         #expect(status.contains("Reconnect"))
         #expect(status.contains("startServerControl"))
+        #expect(status.contains("ServerLaunchStatusView"))
         #expect(code.contains("\"Start server\""))
         #expect(code.contains("launcher.phase"))
     }
 
     @Test func settingsLaunchSectionShowsPhaseAndStartStopControls() throws {
         let code = try Self.code("App/Views/SettingsView.swift")
-        let launch = try Self.region(from: "Section(\"Launch\")", to: "Section(\"Default time window\")", in: code)
+        let launch = try Self.region(
+            from: "TextField(\"aglog binary path",
+            to: "Section(\"Default time window\")",
+            in: code
+        )
         #expect(launch.contains("\"Start server\""))
         #expect(launch.contains("\"Stop\""))
         #expect(launch.contains("phase"))
+        #expect(launch.contains("canStopServer"))
+        #expect(launch.contains(".disabled(!canStopServer)"))
         #expect(code.contains("CopyableMessageText"), "the failed message renders verbatim and copyable")
+        let stopGate = try Self.region(
+            from: "private var canStopServer",
+            to: "private struct LaunchStatusRow",
+            in: code
+        )
+        #expect(stopGate.contains("case .starting, .running"))
+        #expect(stopGate.contains("return true"))
+    }
+
+    @Test func settingsLaunchFooterDocumentsEnvironmentAndCrashOrphanRisk() throws {
+        let code = try Self.code("App/Views/SettingsView.swift")
+        let launch = try Self.region(from: "Text(\"Launch\")", to: "Section(\"Default time window\")", in: code)
+        #expect(launch.contains("inherits the app's environment"))
+        #expect(launch.contains("system environment"))
+        #expect(launch.contains("shell profile"))
+        #expect(launch.contains("force-quit"))
+        #expect(launch.contains("may keep running"))
+        #expect(launch.contains(".font(.caption)"))
     }
 
     // MARK: - App scene + process lifecycle
@@ -116,6 +165,11 @@ struct ServerLaunchWiringTests {
         let code = try Self.code("App/AglogApp.swift")
         #expect(code.contains("onReady"))
         #expect(code.contains("onStopped"))
+        #expect(code.contains("resyncAfterEndpointChange()"))
+        #expect(code.contains("resyncGraphSurface"))
+        #expect(code.contains("resyncLibrarySurfaces"))
+        #expect(!code.contains("await model?.probeOnce()"),
+                "launcher callbacks must not be the bare probe that left reachable→reachable surfaces stale")
         #expect(code.contains(".environment(launcher)"))
         #expect(code.contains("willTerminateNotification"),
                 "the launching app must terminate its child before exit (Apple-documented requirement)")

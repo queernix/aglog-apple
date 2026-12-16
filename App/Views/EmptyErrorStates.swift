@@ -40,12 +40,48 @@ struct CopyableMessageText: View {
     }
 }
 
+/// FR-18: shared launcher-phase status for the surface that invoked Start
+/// server. `.starting` shows progress; `.failed` keeps the launcher's full
+/// message visible/copyable (stderr tail included) instead of silently
+/// returning to a bare Start button. Idle/running add no extra chrome.
+struct ServerLaunchStatusView: View {
+    let phase: ServerLauncher.Phase
+
+    var body: some View {
+        switch phase {
+        case .starting:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Starting private server…")
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("server.launch.starting")
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Private server failed", systemImage: "exclamationmark.triangle")
+                    .font(.footnote.weight(.medium))
+                CopyableMessageText(text: message)
+                    .font(.footnote)
+            }
+            .foregroundStyle(.red)
+            .accessibilityIdentifier("server.launch.failed")
+        case .idle, .running:
+            EmptyView()
+        }
+    }
+}
+
 /// The standard banner (same construction as the graph's): icon + verbatim
 /// message + a single prominent action, in a `regularMaterial` rounded rect.
 ///
 /// FR-18: an OPTIONAL secondary action ("Start server") renders as a second
 /// bordered button; while the launcher is `.starting` the secondary slot
-/// shows a spinner instead (`secondaryActionInProgress`).
+/// suppresses that button. `launchStatus` renders the shared launcher
+/// status (spinner/failure text) on the surface that invoked Start; when
+/// no `launchStatus` is supplied, `secondaryActionInProgress` keeps the
+/// legacy spinner in the action row.
 struct StateBanner: View {
     let icon: String
     let text: String
@@ -54,6 +90,7 @@ struct StateBanner: View {
     var secondaryActionTitle: String? = nil
     var secondaryAction: (() -> Void)? = nil
     var secondaryActionInProgress: Bool = false
+    var launchStatus: ServerLauncher.Phase? = nil
 
     /// What the banner's Copy affordance lands on the pasteboard: the FULL
     /// verbatim message (including upstream serve-daemon error text), even
@@ -61,23 +98,30 @@ struct StateBanner: View {
     var copyPayload: String { text }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(.secondary)
-            CopyableMessageText(text: text)
-                .lineLimit(2)
-                .accessibilityLabel(text)
-            Spacer(minLength: 8)
-            Button(actionTitle, action: action)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            if secondaryActionInProgress {
-                ProgressView()
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .foregroundStyle(.secondary)
+                CopyableMessageText(text: text)
+                    .lineLimit(2)
+                    .accessibilityLabel(text)
+                Spacer(minLength: 8)
+                Button(actionTitle, action: action)
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-            } else if let secondaryActionTitle, let secondaryAction {
-                Button(secondaryActionTitle, action: secondaryAction)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                if secondaryActionInProgress {
+                    if launchStatus == nil {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                } else if let secondaryActionTitle, let secondaryAction {
+                    Button(secondaryActionTitle, action: secondaryAction)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            }
+            if let launchStatus {
+                ServerLaunchStatusView(phase: launchStatus)
             }
         }
         .padding(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
@@ -91,7 +135,10 @@ struct StateBanner: View {
 /// the graph's connection-failure state uses).
 ///
 /// FR-18: an OPTIONAL secondary action ("Start server") renders as a second
-/// bordered button; `secondaryActionInProgress` shows a spinner instead.
+/// bordered button; while `.starting` the secondary slot suppresses it.
+/// `launchStatus` renders the shared launcher status (spinner/failure text)
+/// below the action row; without it, `secondaryActionInProgress` shows the
+/// legacy spinner in the row.
 struct LibraryErrorState: View {
     let title: String
     let message: String
@@ -99,6 +146,7 @@ struct LibraryErrorState: View {
     var secondaryActionTitle: String? = nil
     var secondaryAction: (() -> Void)? = nil
     var secondaryActionInProgress: Bool = false
+    var launchStatus: ServerLauncher.Phase? = nil
 
     /// What the error state's Copy affordance lands on the pasteboard: the
     /// full verbatim message (Bug-report paste ready).
@@ -110,15 +158,22 @@ struct LibraryErrorState: View {
         } description: {
             CopyableMessageText(text: message)
         } actions: {
-            HStack(spacing: 8) {
-                Button("Retry") { retry() }
-                    .buttonStyle(.borderedProminent)
-                if secondaryActionInProgress {
-                    ProgressView()
-                        .controlSize(.small)
-                } else if let secondaryActionTitle, let secondaryAction {
-                    Button(secondaryActionTitle, action: secondaryAction)
-                        .buttonStyle(.bordered)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button("Retry") { retry() }
+                        .buttonStyle(.borderedProminent)
+                    if secondaryActionInProgress {
+                        if launchStatus == nil {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    } else if let secondaryActionTitle, let secondaryAction {
+                        Button(secondaryActionTitle, action: secondaryAction)
+                            .buttonStyle(.bordered)
+                    }
+                }
+                if let launchStatus {
+                    ServerLaunchStatusView(phase: launchStatus)
                 }
             }
         }

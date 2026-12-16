@@ -252,6 +252,8 @@ struct RecoveryResyncTests {
     /// discipline).
     @MainActor
     final class OutageStubService: AglogServicing {
+        /// When set, the next meta call throws this instead (the outage).
+        var nextMetaError: Error?
         /// When set, the next timeline call throws this instead (the outage).
         var nextTimelineError: Error?
         /// When set, the next fetchKnowledge call throws this instead.
@@ -262,15 +264,22 @@ struct RecoveryResyncTests {
         /// Phase capture at each service call.
         var onTimelineCall: (() -> Void)?
         var onKnowledgeCall: (() -> Void)?
+        var onGraphCall: (() -> Void)?
+        var onProjectsCall: (() -> Void)?
 
         func meta() async throws -> Meta {
-            try Fixtures.decode(Meta.self, from: "meta.json")
+            if let error = nextMetaError {
+                nextMetaError = nil
+                throw error
+            }
+            return try Fixtures.decode(Meta.self, from: "meta.json")
         }
 
         func revisions(limit: Int?) async throws -> [RevisionInfo] { [] }
 
         func graph(days: Int?, project: String?, ref: String?) async throws -> GraphPayload {
-            try Fixtures.decode(GraphPayload.self, from: "graph.json")
+            onGraphCall?()
+            return try Fixtures.decode(GraphPayload.self, from: "graph.json")
         }
 
         func document(id: String, ref: String?) async throws -> AglogDocument {
@@ -282,7 +291,8 @@ struct RecoveryResyncTests {
         }
 
         func projects(ref: String?) async throws -> [ProjectSummary] {
-            try Fixtures.decode([ProjectSummary].self, from: "projects.json")
+            onProjectsCall?()
+            return try Fixtures.decode([ProjectSummary].self, from: "projects.json")
         }
 
         func timeline(project: String, days: Int?, ref: String?) async throws -> Timeline {
@@ -387,5 +397,166 @@ struct RecoveryResyncTests {
         #expect(phasesAtCall == [failedPhase],
                 "the in-place heal never flips the loading skeleton over the stale corpus")
         #expect(library.allKnowledgePhase == .populated)
+    }
+
+    /// FR-18 follow-up (FIX 6): Start/Stop switches the effective endpoint
+    /// while AppModel is already `.connected`, so there is no state
+    /// transition for ContentView's reconnect resync to observe. The
+    /// launcher callbacks must call an explicit resync that re-probes and
+    /// drives the same graph/library refresh machinery anyway.
+    @Test func endpointChangeResyncsGraphAndLibraryEvenWhenStateStaysConnected() async throws {
+        let service = OutageStubService()
+        let suite = "aglog-endpoint-resync-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let config = AppConfig(
+            defaults: defaults,
+            keychainService: "edu.upenn.parcc.aglog.tests.endpoint-resync.\(suite)",
+            persist: { _ in },
+            removeSecret: {}
+        )
+        defer {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+        let model = AppModel(config: config) { _ in service }
+        let library = LibraryModel(service: { service })
+        let graph = GraphModel(service: { service })
+
+        await model.probeOnce()
+        await library.loadProjects()
+        await library.selectProject("Project/xdmod")
+        await library.setKnowledgeScope(.allProjects)
+        await graph.load()
+        #expect(model.state == .connected)
+
+        var graphSurfaceRefreshes = 0
+        var libraryResyncs = 0
+        var graphCalls = 0
+        var projectCalls = 0
+        var timelineCalls = 0
+        var knowledgeCalls = 0
+        service.onGraphCall = { graphCalls += 1 }
+        service.onProjectsCall = { projectCalls += 1 }
+        service.onTimelineCall = { timelineCalls += 1 }
+        service.onKnowledgeCall = { knowledgeCalls += 1 }
+
+        model.resyncGraphSurface = {
+            graphSurfaceRefreshes += 1
+            await graph.refreshInPlace(source: "endpoint-change")
+        }
+        model.resyncLibrarySurfaces = {
+            libraryResyncs += 1
+            await library.loadProjects()
+            if library.hasSelectedProject {
+                await library.loadTimeline(preservingPhase: true)
+            }
+            if library.knowledgeScope == .allProjects {
+                await library.loadAllKnowledge(preservingPhase: true)
+            }
+        }
+
+        // Reachable -> reachable: the runtime endpoint shadows a different
+        // server while the persisted Base URL remains reachable.
+        config.runtimeEndpoint = URL(string: "http://127.0.0.1:54329")
+        #expect(model.state == .connected, "the endpoint switch itself must not fake a state transition")
+
+        await model.resyncAfterEndpointChange()
+
+        #expect(model.state == .connected)
+        #expect(graphSurfaceRefreshes == 1)
+        #expect(libraryResyncs == 1)
+        #expect(model.graphNodeCount != nil, "the graph summary refreshes through the rebuilt client")
+        #expect(graphCalls >= 1)
+        #expect(projectCalls >= 1)
+        #expect(timelineCalls >= 1)
+        #expect(knowledgeCalls >= 1)
+    }
+
+    /// FR-18 follow-up (F6 double-resync): when the launcher's probe is what
+    /// transitions AppModel into `.connected`, ContentView's state-change
+    /// resync owns the graph/library surfaces. The endpoint resync must only
+    /// refresh the graph summary itself and must NOT also fire the surface
+    /// closures (that would duplicate every fetch).
+    @Test func endpointChangeProbeTransitionToConnectedLeavesSurfaceResyncToContentView() async throws {
+        let service = OutageStubService()
+        let suite = "aglog-endpoint-resync-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let config = AppConfig(
+            defaults: defaults,
+            keychainService: "edu.upenn.parcc.aglog.tests.endpoint-resync.\(suite)",
+            persist: { _ in },
+            removeSecret: {}
+        )
+        defer {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+        let model = AppModel(config: config) { _ in service }
+
+        // Pre-probe: disconnected (the configured server is unreachable).
+        service.nextMetaError = URLError(.cannotConnectToHost)
+        await model.probeOnce()
+        #expect(model.state == .disconnected)
+
+        // Launcher Start: runtime endpoint shadows the configured URL; the
+        // probe inside resyncAfterEndpointChange is the transition to
+        // `.connected`.
+        config.runtimeEndpoint = URL(string: "http://127.0.0.1:54329")
+        var graphCalls = 0
+        var graphSurfaceRefreshes = 0
+        var libraryResyncs = 0
+        service.onGraphCall = { graphCalls += 1 }
+        model.resyncGraphSurface = { graphSurfaceRefreshes += 1 }
+        model.resyncLibrarySurfaces = { libraryResyncs += 1 }
+
+        await model.resyncAfterEndpointChange()
+
+        #expect(model.state == .connected)
+        #expect(graphCalls == 1, "refreshGraphSummary must still run through the rebuilt client")
+        #expect(model.graphNodeCount != nil)
+        #expect(graphSurfaceRefreshes == 0,
+                "the probe caused the connected transition; ContentView owns the surface resync")
+        #expect(libraryResyncs == 0,
+                "the probe caused the connected transition; ContentView owns the surface resync")
+    }
+
+    /// FR-18 follow-up (F6): Stop can restore a configured endpoint that is
+    /// itself unreachable. The post-probe `.connected` guard must suppress
+    /// every resync load in that case.
+    @Test func endpointChangeProbeToDisconnectedIssuesNoResyncLoads() async throws {
+        let service = OutageStubService()
+        let suite = "aglog-endpoint-resync-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let config = AppConfig(
+            defaults: defaults,
+            keychainService: "edu.upenn.parcc.aglog.tests.endpoint-resync.\(suite)",
+            persist: { _ in },
+            removeSecret: {}
+        )
+        defer {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+        let model = AppModel(config: config) { _ in service }
+
+        // Pre-probe: connected through a runtime endpoint.
+        await model.probeOnce()
+        #expect(model.state == .connected)
+        config.runtimeEndpoint = URL(string: "http://127.0.0.1:54329")
+        #expect(model.state == .connected)
+
+        var graphCalls = 0
+        var graphSurfaceRefreshes = 0
+        var libraryResyncs = 0
+        service.onGraphCall = { graphCalls += 1 }
+        model.resyncGraphSurface = { graphSurfaceRefreshes += 1 }
+        model.resyncLibrarySurfaces = { libraryResyncs += 1 }
+
+        // Stop restores the configured endpoint, which is unreachable.
+        service.nextMetaError = URLError(.cannotConnectToHost)
+        config.runtimeEndpoint = nil
+        await model.resyncAfterEndpointChange()
+
+        #expect(model.state == .disconnected)
+        #expect(graphCalls == 0, "no graph summary load after a failed probe")
+        #expect(graphSurfaceRefreshes == 0)
+        #expect(libraryResyncs == 0)
     }
 }

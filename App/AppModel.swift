@@ -92,6 +92,20 @@ final class AppModel {
     /// deliberate `connect()` event (see `connect()`).
     var refetchGraph: (() -> Void)?
 
+    /// FR-18 follow-up (FIX 6): the launcher's Start/Stop changes the
+    /// EFFECTIVE endpoint while the app may already be `.connected`, so the
+    /// poll loop's state-transition resync never fires. These two hooks are
+    /// wired by the app scene to the SAME in-place refresh paths
+    /// ContentView's reconnect resync drives:
+    ///   • `resyncGraphSurface` — `GraphModel.refreshInPlace(source:)` (the
+    ///     generation-guarded graph fetch, no loading flip);
+    ///   • `resyncLibrarySurfaces` — projects, then the selected timeline
+    ///     and All-Projects corpus when those scopes are active.
+    /// They are fired ONLY by the discrete `resyncAfterEndpointChange()`
+    /// (launcher onReady/onStopped), never per keystroke.
+    var resyncGraphSurface: (() async -> Void)?
+    var resyncLibrarySurfaces: (() async -> Void)?
+
     /// Production construction path. Tests deliberately use this initializer
     /// (no injected factory) when proving malformed user input is harmless.
     convenience init(config: AppConfig) {
@@ -260,6 +274,31 @@ final class AppModel {
         }
         await probeOnce()
         refetchGraph?()
+    }
+
+    /// FR-18 follow-up (FIX 6): the launcher's Start/Stop changes the
+    /// EFFECTIVE endpoint (runtimeEndpoint shadowing the configured Base
+    /// URL, or clearing it) while the app may already be `.connected`, so
+    /// ContentView's state-transition resync never fires. Re-probe through
+    /// the rebuilt client, then — only if the new endpoint is reachable —
+    /// always refresh the graph summary (ContentView does not own that).
+    /// The surface resync is only for reachable -> reachable switches:
+    /// when this probe itself caused the `.connected` transition,
+    /// ContentView's state-change resync owns the graph/library surfaces
+    /// and firing them here would duplicate every fetch.
+    /// This is a DISCRETE launcher event; it is never called per keystroke.
+    func resyncAfterEndpointChange() async {
+        let wasConnected = (state == .connected)
+        await probeOnce()
+        guard state == .connected else { return }
+        await refreshGraphSummary()
+        guard wasConnected else { return }
+        if let resyncGraphSurface {
+            await resyncGraphSurface()
+        }
+        if let resyncLibrarySurfaces {
+            await resyncLibrarySurfaces()
+        }
     }
 
     /// M2.12: one poll's revision comparison. Gating (all of it): interval
