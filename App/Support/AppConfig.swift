@@ -162,6 +162,21 @@ final class AppConfig {
     /// Fired when the base URL is edited so long-lived clients can be rebuilt. Internal plumbing.
     var baseURLStringDidExternallyChange: (() -> Void)?
 
+    /// FR-18: the private `aglog serve` child's loopback endpoint while it
+    /// runs. Process-lifetime state — NEVER persisted (no UserDefaults key);
+    /// `ServerLauncher` sets it on readiness and clears it on Stop/child death,
+    /// which restores the user's persisted Base URL through
+    /// `effectiveBaseURL`. Setting it fires the same external-change callback
+    /// as a Base URL edit so the long-lived client is rebuilt immediately.
+    var runtimeEndpoint: URL? {
+        didSet { baseURLStringDidExternallyChange?() }
+    }
+
+    /// FR-18: the endpoint clients should actually use — the private child
+    /// while it runs (`runtimeEndpoint`), otherwise the user's persisted
+    /// Base URL. The launcher never modifies `baseURLString`.
+    var effectiveBaseURL: URL? { runtimeEndpoint ?? baseURL }
+
     private static let tokenAccount = "bearer-token"
 
     /// Injectable persistence so tests can exercise the Keychain-failure surface.

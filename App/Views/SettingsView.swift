@@ -16,16 +16,18 @@ import SwiftUI
 /// its own, so a mid-session credential edit settles even without Connect.
 struct SettingsView: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(ServerLauncher.self) private var launcher: ServerLauncher?
 
     var body: some View {
         SettingsConfigForm(
             config: appModel.config,
-            connectionError: appModel.lastError
+            connectionError: appModel.lastError,
+            launcher: launcher
         ) {
             Task { await appModel.connect() }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 320)
+        .frame(width: 480, height: 480)
     }
 }
 
@@ -35,15 +37,24 @@ private struct SettingsConfigForm: View {
     /// invalid so the failure is visible/copyable in the window where the
     /// user is editing it (the main window's banner shows the same string).
     let connectionError: String?
+    /// FR-18: the private-server launcher (nil only in previews/universal
+    /// contexts without one).
+    let launcher: ServerLauncher?
     /// The DISCRETE connect action (2026-12-07): the one deliberate network
     /// event after a credential edit — the Connect button AND the token
     /// field's Return drive the SAME closure (one source of truth, like
     /// ConnectionView's Apply).
     let connect: () -> Void
 
-    init(config: AppConfig, connectionError: String?, connect: @escaping () -> Void) {
+    init(
+        config: AppConfig,
+        connectionError: String?,
+        launcher: ServerLauncher?,
+        connect: @escaping () -> Void
+    ) {
         self.config = config
         self.connectionError = connectionError
+        self.launcher = launcher
         self.connect = connect
     }
 
@@ -95,6 +106,19 @@ private struct SettingsConfigForm: View {
                     Text("Auto-probe found no `aglog` binary.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                if let launcher, launcher.isAvailable {
+                    LaunchStatusRow(phase: launcher.phase)
+                    HStack(spacing: 8) {
+                        Button("Start server") {
+                            Task { await launcher.start() }
+                        }
+                        .disabled(!canStartServer)
+                        Button("Stop") {
+                            Task { await launcher.stop() }
+                        }
+                        .disabled(!serverIsRunning)
+                    }
+                }
             }
             Section("Default time window") {
                 Picker("Window", selection: $config.defaultDays) {
@@ -125,4 +149,80 @@ private struct SettingsConfigForm: View {
     private var resolvedBinary: URL? {
         config.configuredBinaryURL ?? ServerBinaryLocator.locate()
     }
+
+    private var canStartServer: Bool {
+        guard let launcher, launcher.isAvailable else { return false }
+        switch launcher.phase {
+        case .idle, .failed: return true
+        case .starting, .running: return false
+        }
+    }
+
+    private var serverIsRunning: Bool {
+        guard let launcher else { return false }
+        if case .running = launcher.phase { return true }
+        return false
+    }
+}
+
+/// FR-18: the private server's phase, rendered in Settings > Launch.
+/// `.failed` shows the launcher's message verbatim and copyable (it may
+/// include the child's stderr tail).
+private struct LaunchStatusRow: View {
+    let phase: ServerLauncher.Phase
+
+    var body: some View {
+        switch phase {
+        case .idle:
+            LabeledContent("Private server", value: "idle")
+        case .starting:
+            LabeledContent("Private server") {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("starting")
+                }
+            }
+        case .running(let pid, let port):
+            LabeledContent(
+                "Private server",
+                value: "running on 127.0.0.1:\(port) (pid \(pid))"
+            )
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Private server failed")
+                    .foregroundStyle(.red)
+                CopyableMessageText(text: message)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+}
+
+#Preview("Launch status — states") {
+    VStack(alignment: .leading, spacing: 12) {
+        LaunchStatusRow(phase: .idle)
+        LaunchStatusRow(phase: .starting)
+        LaunchStatusRow(phase: .running(pid: 4242, port: 51234))
+        LaunchStatusRow(phase: .failed(
+            "aglog serve did not become ready within 10.0 seconds (port 51234)\nbind: address already in use"
+        ))
+    }
+    .padding()
+    .frame(width: 460)
+}
+
+#Preview("Settings — Launch") {
+    let config = AppConfig(
+        defaults: UserDefaults(suiteName: "aglog-preview-settings")!,
+        keychainService: "edu.upenn.parcc.aglog.preview.settings",
+        persist: { _ in },
+        removeSecret: {}
+    )
+    let model = AppModel(config: config, clientFactory: { _ in PreviewFixtureService() })
+    let launcher = ServerLauncher(config: config)
+    return SettingsView()
+        .environment(model)
+        .environment(launcher)
 }

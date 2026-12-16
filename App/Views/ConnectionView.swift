@@ -5,6 +5,7 @@ import SwiftUI
 /// end-to-end from the UI layer. Visual polish (Liquid Glass pass) is M2+.
 struct ConnectionView: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(ServerLauncher.self) private var launcher: ServerLauncher?
 
     var body: some View {
         ScrollView {
@@ -57,8 +58,11 @@ struct ConnectionView: View {
                     // component (the copyable-error rule, 2026-12-03 report).
                     CopyableMessageText(text: error)
                         .foregroundStyle(.red)
-                    Button("Reconnect") {
-                        Task { await appModel.probeOnce() }
+                    HStack(spacing: 8) {
+                        Button("Reconnect") {
+                            Task { await appModel.probeOnce() }
+                        }
+                        startServerControl
                     }
                 }
                 if appModel.state == .connecting {
@@ -97,6 +101,26 @@ struct ConnectionView: View {
         case .connecting: .yellow
         case .disconnected: .red
         case .idle: .gray
+        }
+    }
+
+    /// FR-18: Start server alongside Reconnect. Hidden when the launcher is
+    /// unavailable or the private child already runs; a spinner replaces it
+    /// while starting.
+    @ViewBuilder
+    private var startServerControl: some View {
+        if let launcher, launcher.isAvailable {
+            switch launcher.phase {
+            case .starting:
+                ProgressView()
+                    .controlSize(.small)
+            case .idle, .failed:
+                Button("Start server") {
+                    Task { await launcher.start() }
+                }
+            case .running:
+                EmptyView()
+            }
         }
     }
 

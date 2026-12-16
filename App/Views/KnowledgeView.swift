@@ -40,6 +40,7 @@ struct KnowledgeChipTarget: Identifiable, Hashable {
 struct KnowledgeView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(LibraryModel.self) private var model
+    @Environment(ServerLauncher.self) private var launcher: ServerLauncher?
 
     /// Escalations owned by the shell (destination switching lives in
     /// `ContentView` — the knowledge view just asks).
@@ -117,13 +118,17 @@ struct KnowledgeView: View {
             } else {
                 LibraryErrorState(
                     title: "Knowledge unavailable",
-                    message: message
-                ) {
-                    Task {
-                        await appModel.probeOnce()
-                        await model.retryTimeline()
-                    }
-                }
+                    message: message,
+                    retry: {
+                        Task {
+                            await appModel.probeOnce()
+                            await model.retryTimeline()
+                        }
+                    },
+                    secondaryActionTitle: startServerTitle,
+                    secondaryAction: { startServer() },
+                    secondaryActionInProgress: startServerInProgress
+                )
             }
         }
     }
@@ -254,13 +259,17 @@ struct KnowledgeView: View {
             } else {
                 LibraryErrorState(
                     title: "Knowledge unavailable",
-                    message: message
-                ) {
-                    Task {
-                        await appModel.probeOnce()
-                        await model.retryAllKnowledge()
-                    }
-                }
+                    message: message,
+                    retry: {
+                        Task {
+                            await appModel.probeOnce()
+                            await model.retryAllKnowledge()
+                        }
+                    },
+                    secondaryActionTitle: startServerTitle,
+                    secondaryAction: { startServer() },
+                    secondaryActionInProgress: startServerInProgress
+                )
             }
         }
     }
@@ -503,6 +512,26 @@ struct KnowledgeView: View {
 
     // MARK: - Banners (one surface per purpose)
 
+    /// FR-18: the Start-server affordance derived from the launcher phase
+    /// (same derivation as TimelineView).
+    private var startServerTitle: String? {
+        guard let launcher, launcher.isAvailable else { return nil }
+        switch launcher.phase {
+        case .idle, .failed: return "Start server"
+        case .starting, .running: return nil
+        }
+    }
+
+    private var startServerInProgress: Bool {
+        guard let launcher, launcher.isAvailable else { return false }
+        return launcher.phase == .starting
+    }
+
+    private func startServer() {
+        guard let launcher else { return }
+        Task { await launcher.start() }
+    }
+
     private var showsFullScreenError: Bool {
         switch model.knowledgeScope {
         case .perProject:
@@ -519,10 +548,12 @@ struct KnowledgeView: View {
                 StateBanner(
                     icon: "wifi.slash",
                     text: appModel.lastError ?? "Disconnected from server",
-                    actionTitle: "Reconnect"
-                ) {
-                    Task { await appModel.probeOnce() }
-                }
+                    actionTitle: "Reconnect",
+                    action: { Task { await appModel.probeOnce() } },
+                    secondaryActionTitle: startServerTitle,
+                    secondaryAction: { startServer() },
+                    secondaryActionInProgress: startServerInProgress
+                )
             }
             if model.knowledgeScope == .perProject,
                case .failed(let message) = model.timelinePhase,
@@ -769,12 +800,15 @@ private struct DocumentPopover: View {
 #Preview("Knowledge — fixture service") {
     let service = PreviewFixtureService()
     let library = LibraryModel(service: { service })
-    let app = AppModel(config: AppConfig(), clientFactory: { _ in service })
+    let config = AppConfig()
+    let app = AppModel(config: config, clientFactory: { _ in service })
+    let launcher = ServerLauncher(config: config)
     return KnowledgeView(
         onRevealInTimeline: { _, _ in },
         onShowInGraph: { _, _ in }
     )
     .environment(app)
     .environment(library)
+    .environment(launcher)
     .frame(width: 760, height: 520)
 }

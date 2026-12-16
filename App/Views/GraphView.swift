@@ -39,6 +39,7 @@ import SwiftUI
 /// default (the native toolbar-field look). See the toolbar MARK below.
 struct GraphView: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(ServerLauncher.self) private var launcher: ServerLauncher?
 
     let model: GraphModel
 
@@ -172,12 +173,18 @@ struct GraphView: View {
                 // a single action that both re-probes the connection and
                 // refetches the graph (previously the same failure rendered
                 // here AND in two banners — three stacked messages).
-                GraphErrorState(message: message) {
-                    Task {
-                        await appModel.probeOnce()
-                        await model.retry()
-                    }
-                }
+                GraphErrorState(
+                    message: message,
+                    retry: {
+                        Task {
+                            await appModel.probeOnce()
+                            await model.retry()
+                        }
+                    },
+                    secondaryActionTitle: startServerTitle,
+                    secondaryAction: { startServer() },
+                    secondaryActionInProgress: startServerInProgress
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -216,6 +223,27 @@ struct GraphView: View {
         model.payload != nil
     }
 
+    /// FR-18: the Start-server affordance derived from the launcher phase.
+    /// `.idle`/`.failed` offers the action; `.starting` shows a spinner in
+    /// the secondary slot; `.running` hides it (the child already runs).
+    private var startServerTitle: String? {
+        guard let launcher, launcher.isAvailable else { return nil }
+        switch launcher.phase {
+        case .idle, .failed: return "Start server"
+        case .starting, .running: return nil
+        }
+    }
+
+    private var startServerInProgress: Bool {
+        guard let launcher, launcher.isAvailable else { return false }
+        return launcher.phase == .starting
+    }
+
+    private func startServer() {
+        guard let launcher else { return }
+        Task { await launcher.start() }
+    }
+
     private var banners: some View {
         VStack(spacing: 8) {
             // FR-17: non-blocking disconnect banner with Reconnect — over
@@ -225,10 +253,12 @@ struct GraphView: View {
                 banner(
                     icon: "wifi.slash",
                     text: appModel.lastError ?? "Disconnected from server",
-                    actionTitle: "Reconnect"
-                ) {
-                    Task { await appModel.probeOnce() }
-                }
+                    actionTitle: "Reconnect",
+                    action: { Task { await appModel.probeOnce() } },
+                    secondaryActionTitle: startServerTitle,
+                    secondaryAction: { startServer() },
+                    secondaryActionInProgress: startServerInProgress
+                )
             }
             // The graph-fetch failure banner appears only over previously
             // fetched data; with nothing fetched, the error state shows it.
@@ -259,13 +289,29 @@ struct GraphView: View {
         .padding()
     }
 
-    private func banner(icon: String, text: String, actionTitle: String, action: @escaping () -> Void) -> some View {
+    private func banner(
+        icon: String,
+        text: String,
+        actionTitle: String,
+        action: @escaping () -> Void,
+        secondaryActionTitle: String? = nil,
+        secondaryAction: (() -> Void)? = nil,
+        secondaryActionInProgress: Bool = false
+    ) -> some View {
         // 2026-12-02 user report ("that error banner was copyable"): the
         // graph banners are the SAME construction as `StateBanner` — one
         // shared component now, so the copy affordance (selectable text +
         // Copy context-menu action; payload = the full verbatim message,
         // upstream serve-daemon text included) lives in ONE place.
-        StateBanner(icon: icon, text: text, actionTitle: actionTitle, action: action)
+        StateBanner(
+            icon: icon,
+            text: text,
+            actionTitle: actionTitle,
+            action: action,
+            secondaryActionTitle: secondaryActionTitle,
+            secondaryAction: secondaryAction,
+            secondaryActionInProgress: secondaryActionInProgress
+        )
     }
 
     // MARK: - Canvas (FR-4 rendering + M2.5a super-nodes + M2.7 group binding)
@@ -1385,6 +1431,10 @@ struct GraphErrorState: View {
     let message: String
     /// Retry = one action that re-probes the connection AND refetches.
     let retry: () -> Void
+    /// FR-18: optional secondary action ("Start server") + spinner state.
+    var secondaryActionTitle: String? = nil
+    var secondaryAction: (() -> Void)? = nil
+    var secondaryActionInProgress: Bool = false
 
     /// What the error state's Copy affordance lands on the pasteboard: the
     /// FULL verbatim message — multi-line DecodingError text included
@@ -1406,8 +1456,17 @@ struct GraphErrorState: View {
                     .foregroundStyle(.tertiary)
             }
         } actions: {
-            Button("Retry", action: retry)
-                .buttonStyle(.borderedProminent)
+            HStack(spacing: 8) {
+                Button("Retry", action: retry)
+                    .buttonStyle(.borderedProminent)
+                if secondaryActionInProgress {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if let secondaryActionTitle, let secondaryAction {
+                    Button(secondaryActionTitle, action: secondaryAction)
+                        .buttonStyle(.bordered)
+                }
+            }
         }
         // State-level selection carries the TITLE copy too — the report
         // named the whole block ("Couldn't load the graph" included)

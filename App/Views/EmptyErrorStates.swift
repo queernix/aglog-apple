@@ -42,11 +42,18 @@ struct CopyableMessageText: View {
 
 /// The standard banner (same construction as the graph's): icon + verbatim
 /// message + a single prominent action, in a `regularMaterial` rounded rect.
+///
+/// FR-18: an OPTIONAL secondary action ("Start server") renders as a second
+/// bordered button; while the launcher is `.starting` the secondary slot
+/// shows a spinner instead (`secondaryActionInProgress`).
 struct StateBanner: View {
     let icon: String
     let text: String
     let actionTitle: String
     let action: () -> Void
+    var secondaryActionTitle: String? = nil
+    var secondaryAction: (() -> Void)? = nil
+    var secondaryActionInProgress: Bool = false
 
     /// What the banner's Copy affordance lands on the pasteboard: the FULL
     /// verbatim message (including upstream serve-daemon error text), even
@@ -64,6 +71,14 @@ struct StateBanner: View {
             Button(actionTitle, action: action)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+            if secondaryActionInProgress {
+                ProgressView()
+                    .controlSize(.small)
+            } else if let secondaryActionTitle, let secondaryAction {
+                Button(secondaryActionTitle, action: secondaryAction)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
         }
         .padding(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
         .frame(maxWidth: 640)
@@ -74,10 +89,16 @@ struct StateBanner: View {
 /// Full-screen failure state: the verbatim error message + ONE action that
 /// re-probes the connection and retries the view's fetch (the same surface
 /// the graph's connection-failure state uses).
+///
+/// FR-18: an OPTIONAL secondary action ("Start server") renders as a second
+/// bordered button; `secondaryActionInProgress` shows a spinner instead.
 struct LibraryErrorState: View {
     let title: String
     let message: String
     let retry: () -> Void
+    var secondaryActionTitle: String? = nil
+    var secondaryAction: (() -> Void)? = nil
+    var secondaryActionInProgress: Bool = false
 
     /// What the error state's Copy affordance lands on the pasteboard: the
     /// full verbatim message (Bug-report paste ready).
@@ -89,8 +110,17 @@ struct LibraryErrorState: View {
         } description: {
             CopyableMessageText(text: message)
         } actions: {
-            Button("Retry") { retry() }
-                .buttonStyle(.borderedProminent)
+            HStack(spacing: 8) {
+                Button("Retry") { retry() }
+                    .buttonStyle(.borderedProminent)
+                if secondaryActionInProgress {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if let secondaryActionTitle, let secondaryAction {
+                    Button(secondaryActionTitle, action: secondaryAction)
+                        .buttonStyle(.bordered)
+                }
+            }
         }
         // State-level selection carries the TITLE copy too (the 2026-12-03
         // report named titles as well) — the description already rides
@@ -127,4 +157,16 @@ struct ListSkeleton: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
+
+#Preview("StateBanner — secondary action") {
+    StateBanner(
+        icon: "wifi.slash",
+        text: "Disconnected from server",
+        actionTitle: "Reconnect",
+        action: {},
+        secondaryActionTitle: "Start server",
+        secondaryAction: {}
+    )
+    .padding()
 }

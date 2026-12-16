@@ -30,6 +30,7 @@ import Charts
 struct TimelineView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(LibraryModel.self) private var model
+    @Environment(ServerLauncher.self) private var launcher: ServerLauncher?
 
     /// Table row selection (activity ids) — the knowledge view's
     /// discovered-in reveal drives it.
@@ -106,13 +107,17 @@ struct TimelineView: View {
             } else {
                 LibraryErrorState(
                     title: "Timeline unavailable",
-                    message: message
-                ) {
-                    Task {
-                        await appModel.probeOnce()
-                        await model.retryTimeline()
-                    }
-                }
+                    message: message,
+                    retry: {
+                        Task {
+                            await appModel.probeOnce()
+                            await model.retryTimeline()
+                        }
+                    },
+                    secondaryActionTitle: startServerTitle,
+                    secondaryAction: { startServer() },
+                    secondaryActionInProgress: startServerInProgress
+                )
             }
         }
     }
@@ -370,6 +375,27 @@ struct TimelineView: View {
 
     // MARK: - Banners (one surface per purpose, top-aligned, defined stack)
 
+    /// FR-18: the Start-server affordance derived from the launcher phase.
+    /// `.idle`/`.failed` offers the action; `.starting` shows a spinner in
+    /// the secondary slot; `.running` hides it (the child already runs).
+    private var startServerTitle: String? {
+        guard let launcher, launcher.isAvailable else { return nil }
+        switch launcher.phase {
+        case .idle, .failed: return "Start server"
+        case .starting, .running: return nil
+        }
+    }
+
+    private var startServerInProgress: Bool {
+        guard let launcher, launcher.isAvailable else { return false }
+        return launcher.phase == .starting
+    }
+
+    private func startServer() {
+        guard let launcher else { return }
+        Task { await launcher.start() }
+    }
+
     /// True when the full-screen error state already carries the failure —
     /// the banners stay hidden rather than duplicate it.
     private var showsFullScreenError: Bool {
@@ -383,10 +409,12 @@ struct TimelineView: View {
                 StateBanner(
                     icon: "wifi.slash",
                     text: appModel.lastError ?? "Disconnected from server",
-                    actionTitle: "Reconnect"
-                ) {
-                    Task { await appModel.probeOnce() }
-                }
+                    actionTitle: "Reconnect",
+                    action: { Task { await appModel.probeOnce() } },
+                    secondaryActionTitle: startServerTitle,
+                    secondaryAction: { startServer() },
+                    secondaryActionInProgress: startServerInProgress
+                )
             }
             if case .failed(let message) = model.timelinePhase,
                model.timeline != nil, !showsFullScreenError {
@@ -411,9 +439,12 @@ struct TimelineView: View {
 #Preview("Timeline — fixture service") {
     let service = PreviewFixtureService()
     let library = LibraryModel(service: { service })
-    let app = AppModel(config: AppConfig(), clientFactory: { _ in service })
+    let config = AppConfig()
+    let app = AppModel(config: config, clientFactory: { _ in service })
+    let launcher = ServerLauncher(config: config)
     return TimelineView()
         .environment(app)
         .environment(library)
+        .environment(launcher)
         .frame(width: 720, height: 480)
 }

@@ -44,9 +44,10 @@ final class AppModel {
     private let clientFactory: ClientFactory
     private var client: any AglogServicing
 
-    /// True while `config.baseURL` is invalid. Used so the user-facing
-    /// configuration error is cleared exactly once a valid edit lands, while
-    /// unrelated connection errors keep their existing lifecycle.
+    /// True while the EFFECTIVE endpoint is invalid (the persisted Base URL
+    /// is malformed and no FR-18 runtime endpoint shadows it). Used so the
+    /// user-facing configuration error is cleared exactly once a valid edit
+    /// lands, while unrelated connection errors keep their existing lifecycle.
     private var baseURLWasInvalid = false
 
     // FR-17 healthy-cadence bounds (5 s connected; doubling backoff capped
@@ -158,7 +159,7 @@ final class AppModel {
     private static func productionClient(
         config: AppConfig
     ) -> Result<any AglogServicing, ClientFactoryError> {
-        guard let url = config.baseURL else {
+        guard let url = config.effectiveBaseURL else {
             return .failure(.invalidBaseURL)
         }
         return .success(ApiClient(
@@ -178,7 +179,7 @@ final class AppModel {
     /// Valid-URL edits made while the URL was already valid retain their
     /// pre-existing behavior: rebuild only, no state/error side effects.
     private func rebuildClientAfterConfigurationChange() {
-        guard config.baseURL != nil else {
+        guard config.effectiveBaseURL != nil else {
             baseURLWasInvalid = true
             state = .disconnected
             lastError = Self.invalidBaseURLError
@@ -209,7 +210,7 @@ final class AppModel {
     /// One status probe. Public so the UI can offer a manual **Reconnect** and tests can
     /// drive single probes.
     func probeOnce() async {
-        guard config.baseURL != nil else {
+        guard config.effectiveBaseURL != nil else {
             state = .disconnected
             lastError = Self.invalidBaseURLError
             return

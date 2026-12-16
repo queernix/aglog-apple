@@ -3,6 +3,39 @@ import SwiftUI
 import AppKit
 #endif
 
+#if os(macOS)
+/// FR-18 application-lifecycle integration (Apple-documented): the launching
+/// app must terminate its child before exit, and sudden termination must be
+/// suppressed while the child lives so the OS cannot kill the app without
+/// notice and orphan `aglog serve`. The launcher registers through this
+/// helper in its initializer and brackets the child's lifetime.
+@MainActor
+enum AppProcessLifetime {
+    /// Registers the app's will-terminate hook; the launcher terminates its
+    /// child synchronously from `handler`.
+    static func observeWillTerminate(
+        _ handler: @escaping @MainActor () -> Void
+    ) -> NSObjectProtocol {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { handler() }
+        }
+    }
+
+    /// Sudden-termination suppression bracket for the child's lifetime.
+    static func disableSuddenTermination() {
+        ProcessInfo.processInfo.disableSuddenTermination()
+    }
+
+    static func enableSuddenTermination() {
+        ProcessInfo.processInfo.enableSuddenTermination()
+    }
+}
+#endif
+
 @main
 struct AglogApp: App {
     @State private var appModel: AppModel
@@ -25,6 +58,10 @@ struct AglogApp: App {
     /// menu's History items, and the revision-pin wiring below all drive
     /// the same `pinnedRef`/`popoverPresented` paths.
     @State private var historyModel: HistoryModel
+    /// FR-18: the private `aglog serve` child launcher. Created after the
+    /// models (it needs AppConfig) and injected into the WindowGroup and
+    /// Settings scenes.
+    @State private var launcher: ServerLauncher
 
     init() {
         let config = AppConfig()
@@ -76,6 +113,19 @@ struct AglogApp: App {
         library.savePanelPresenter = WorkstreamSavePanel.present
         #endif
         _libraryModel = State(initialValue: library)
+        // FR-18: the launcher needs the SAME AppConfig as the models. It
+        // writes `runtimeEndpoint` on readiness; probeOnce then flips the
+        // connection state and the existing resync heals every surface.
+        // Token-at-launch is captured by the launcher — changing the token
+        // while the private server runs requires Stop/Start (v1 limitation).
+        let serverLauncher = ServerLauncher(config: config)
+        serverLauncher.onReady = { [weak model] in
+            await model?.probeOnce()
+        }
+        serverLauncher.onStopped = { [weak model] in
+            await model?.probeOnce()
+        }
+        _launcher = State(initialValue: serverLauncher)
         // M2.8 evidence pass: the FIRST line of every log session identifies
         // the binary that produced it — no stale-bundle ambiguity ever again.
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
@@ -90,6 +140,7 @@ struct AglogApp: App {
                 .environment(inspectorModel)
                 .environment(libraryModel)
                 .environment(historyModel)
+                .environment(launcher)
         }
         // M2.10 (user-directed 2026-12-02): the window's MINIMUM WIDTH is
         // enforced by the documented pair — the content root's
@@ -246,6 +297,7 @@ struct AglogApp: App {
         Settings {
             SettingsView()
                 .environment(appModel)
+                .environment(launcher)
         }
     }
 }
