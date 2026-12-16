@@ -1,5 +1,42 @@
 import SwiftUI
 
+#if os(macOS)
+import AppKit
+
+/// Start directory for the Settings > Launch native open panel.
+///
+/// Resolution order: the configured binary's parent when it exists, then
+/// `~/.local/bin`, `/usr/local/bin`, and finally the home directory. `home`
+/// and `fileExists` are injectable so the order is unit-testable without
+/// touching the real file system.
+enum BinaryPickerStartDirectory {
+    static func resolve(
+        currentPath: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> URL {
+        if !currentPath.isEmpty {
+            let parent = URL(fileURLWithPath: currentPath).deletingLastPathComponent()
+            if fileExists(parent.path) {
+                return parent
+            }
+        }
+
+        let homeLocalBin = home.appending(path: ".local/bin", directoryHint: .isDirectory)
+        if fileExists(homeLocalBin.path) {
+            return homeLocalBin
+        }
+
+        let usrLocalBin = URL(fileURLWithPath: "/usr/local/bin", isDirectory: true)
+        if fileExists(usrLocalBin.path) {
+            return usrLocalBin
+        }
+
+        return home
+    }
+}
+#endif
+
 /// FR-19 Settings scene: base URL, optional bearer token, server binary path
 /// (auto-probed per FR-18 when empty), and the default time window.
 ///
@@ -98,7 +135,28 @@ private struct SettingsConfigForm: View {
                 }
             }
             Section {
-                TextField("aglog binary path (empty = auto-probe)", text: $config.binaryPathOverride)
+                HStack {
+                    TextField("aglog binary path (empty = auto-probe)", text: $config.binaryPathOverride)
+                        .accessibilityIdentifier("settings.binaryPathField")
+                    #if os(macOS)
+                    Button("Choose…") {
+                        let panel = NSOpenPanel()
+                        panel.title = "Choose aglog Binary"
+                        panel.prompt = "Choose"
+                        panel.message = "Select the aglog executable"
+                        panel.canChooseFiles = true
+                        panel.canChooseDirectories = false
+                        panel.allowsMultipleSelection = false
+                        panel.directoryURL = BinaryPickerStartDirectory.resolve(
+                            currentPath: config.binaryPathOverride
+                        )
+                        if panel.runModal() == .OK, let url = panel.url {
+                            config.binaryPathOverride = url.path
+                        }
+                    }
+                    .accessibilityIdentifier("settings.binaryChooseButton")
+                    #endif
+                }
                 if let resolved = resolvedBinary {
                     LabeledContent("Auto-probe resolves", value: resolved.path)
                         .font(.system(.footnote, design: .monospaced))

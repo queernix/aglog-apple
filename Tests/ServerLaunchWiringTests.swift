@@ -148,6 +148,30 @@ struct ServerLaunchWiringTests {
         #expect(stopGate.contains("return true"))
     }
 
+    @Test func settingsLaunchWiresNativeBinaryPicker() throws {
+        let code = try Self.code("App/Views/SettingsView.swift")
+        let launch = try Self.region(
+            from: "TextField(\"aglog binary path",
+            to: "Section(\"Default time window\")",
+            in: code
+        )
+        #expect(launch.contains("NSOpenPanel()"), "the picker is the native AppKit panel")
+        #expect(launch.contains("canChooseFiles = true"))
+        #expect(launch.contains("canChooseDirectories = false"))
+        #expect(launch.contains("allowsMultipleSelection = false"))
+        #expect(launch.contains("runModal()"))
+        #expect(launch.contains("binaryPathOverride = url.path"),
+                "the chosen file's path replaces the override")
+        #expect(launch.contains("BinaryPickerStartDirectory.resolve"),
+                "the panel opens at the helper's resolved start directory")
+        #expect(launch.contains("\"settings.binaryPathField\""))
+        #expect(launch.contains("\"settings.binaryChooseButton\""))
+        #expect(code.contains("#if os(macOS)"), "the AppKit picker is macOS-only")
+        let macGuard = try Self.region(from: "#if os(macOS)", to: "#endif", in: String(launch))
+        #expect(macGuard.contains("Choose"), "the Choose button is inside the macOS guard")
+        #expect(macGuard.contains("NSOpenPanel()"), "the panel code is inside the macOS guard")
+    }
+
     @Test func settingsLaunchFooterDocumentsEnvironmentAndCrashOrphanRisk() throws {
         let code = try Self.code("App/Views/SettingsView.swift")
         let launch = try Self.region(from: "Text(\"Launch\")", to: "Section(\"Default time window\")", in: code)
