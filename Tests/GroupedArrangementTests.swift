@@ -91,6 +91,13 @@ struct GroupedArrangementTests {
         return byClass.keys.sorted().map { ($0, byClass[$0]!.sorted()) }
     }
 
+    private func requirePositionedAndFinite(_ positions: [String: CGPoint], ids: [String]) throws {
+        for id in ids.sorted() {
+            let point = try #require(positions[id], "\\(id) must be positioned")
+            #expect(point.x.isFinite && point.y.isFinite, "\\(id) must have finite coordinates")
+        }
+    }
+
     // MARK: - Classification semantics (per grouping mode)
 
     @Test func projectModeClassification() throws {
@@ -234,6 +241,43 @@ struct GroupedArrangementTests {
         // Trivial inputs pass through too.
         #expect(GroupedArrangement.arrange(positions: positions, classes: [:]) == positions)
         #expect(GroupedArrangement.arrange(positions: [:], classes: classes).isEmpty)
+    }
+
+    @Test func missingMiddleClassWithOneOuterNodeDoesNotTrap() throws {
+        let positions = [
+            "category": CGPoint(x: 500, y: 500),
+            "outer": CGPoint(x: 800, y: 500),
+        ]
+        let classes = ["category": 0, "outer": 2]
+        let arranged = GroupedArrangement.arrange(positions: positions, classes: classes)
+        try requirePositionedAndFinite(arranged, ids: Array(positions.keys))
+    }
+
+    @Test func missingMiddleClassWithSeveralOuterNodesDoesNotTrap() throws {
+        let positions = [
+            "category": CGPoint(x: 500, y: 500),
+            "outer-a": CGPoint(x: 100, y: 100),
+            "outer-b": CGPoint(x: 900, y: 100),
+            "outer-c": CGPoint(x: 100, y: 900),
+            "outer-d": CGPoint(x: 900, y: 900),
+        ]
+        let classes = [
+            "category": 0,
+            "outer-a": 2, "outer-b": 2, "outer-c": 2, "outer-d": 2,
+        ]
+        let arranged = GroupedArrangement.arrange(positions: positions, classes: classes)
+        try requirePositionedAndFinite(arranged, ids: Array(positions.keys))
+    }
+
+    @Test func missingOuterClassDoesNotTrap() throws {
+        let positions = [
+            "category": CGPoint(x: 500, y: 500),
+            "satellite-a": CGPoint(x: 300, y: 500),
+            "satellite-b": CGPoint(x: 700, y: 500),
+        ]
+        let classes = ["category": 0, "satellite-a": 1, "satellite-b": 1]
+        let arranged = GroupedArrangement.arrange(positions: positions, classes: classes)
+        try requirePositionedAndFinite(arranged, ids: Array(positions.keys))
     }
 
     @Test func bandOrderingHoldsStrictly() throws {

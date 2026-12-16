@@ -77,6 +77,64 @@ final class GraphModel {
         case failed(String)
     }
 
+    /// The layout input a fetch or grouping change may reuse. `.automatic`
+    /// skips an unchanged topology and preserves positions for additive
+    /// updates; `.recompute` is reserved for an explicit layout-parameter
+    /// change (the distribution method) that must re-run the same topology.
+    private enum LayoutStrategy {
+        case automatic
+        case recompute
+    }
+
+    private enum LayoutUpdate: Equatable {
+        case unchanged
+        case incremental
+        case full
+        case empty
+    }
+
+    /// Canonical identity of the exact input ForceLayout consumed: effective
+    /// grouping mode + sorted unique ids + sorted unique undirected edge
+    /// pairs. ForceLayout itself sorts/dedupes ids, drops dangling/self-loop
+    /// edges, and treats edges as undirected, so the signature canonicalizes
+    /// the same way — two payloads with the same layout topology compare
+    /// equal regardless of server ordering.
+    private struct LayoutTopology: Equatable {
+        struct Edge: Hashable, Comparable {
+            let source: String
+            let target: String
+
+            static func < (lhs: Edge, rhs: Edge) -> Bool {
+                lhs.source != rhs.source
+                    ? lhs.source < rhs.source
+                    : lhs.target < rhs.target
+            }
+        }
+
+        let mode: GroupByMode
+        let ids: [String]
+        let edges: [Edge]
+
+        init(mode: GroupByMode, ids: [String], links: [ForceLayout.LayoutLink]) {
+            self.mode = mode
+            let sortedIDs = Array(Set(ids)).sorted()
+            self.ids = sortedIDs
+            let validIDs = Set(sortedIDs)
+            var uniqueEdges = Set<Edge>()
+            for link in links {
+                guard validIDs.contains(link.source),
+                      validIDs.contains(link.target),
+                      link.source != link.target
+                else { continue }
+                let edge = link.source < link.target
+                    ? Edge(source: link.source, target: link.target)
+                    : Edge(source: link.target, target: link.source)
+                uniqueEdges.insert(edge)
+            }
+            self.edges = uniqueEdges.sorted()
+        }
+    }
+
     /// Views build models with a provider (not a captured client) so config-driven
     /// client rebuilds stay visible; tests inject a stub service.
     typealias ServiceProvider = @MainActor () -> any AglogServicing
@@ -90,7 +148,12 @@ final class GraphModel {
     /// no historical state).
     private let revisionRef: () -> String?
 
-    private(set) var phase: Phase = .loading
+    private(set) var phase: Phase = .loading {
+        didSet { onDidSetPhase?(phase) }
+    }
+    /// Synchronous post-mutation phase observer for tests that must prove a
+    /// phase/content invariant at the exact publish point (no timing polls).
+    @ObservationIgnored var onDidSetPhase: ((Phase) -> Void)?
     /// The last full `/graph` payload (FR-5: view state survives filter errors).
     private(set) var payload: GraphPayload?
     /// The active project filter (FR-1: selecting a sidebar project re-queries
@@ -102,6 +165,8 @@ final class GraphModel {
     private(set) var layoutIterationsRun = 0
     /// Bumped once per completed layout — a stable change signal for view effects.
     private(set) var layoutEpoch = 0
+    /// Canonical input of the layout currently in `layoutPositions`.
+    private var layoutTopology: LayoutTopology?
 
     var filters = GraphFilters()
     /// FR-7 search text; matching is client-side (never re-queries).
@@ -305,7 +370,12 @@ final class GraphModel {
     /// Bumped once per grouping-mode change — the view re-fits on it.
     private(set) var groupingEpoch = 0
     /// Exploded-group member positions: a local ring around the super-node.
-    private var explodedPositions: [String: CGPoint] = [:]
+    private(set) var explodedPositions: [String: CGPoint] = [:]
+    /// The super-node anchor each exploded group's member positions were
+    /// last rebuilt around. A rebuild translates existing members by the
+    /// anchor delta (a rigid move) and places only genuinely new members,
+    /// so an unchanged anchor means byte-identical member positions.
+    private var explodedAnchors: [String: CGPoint] = [:]
 
     // MARK: - Semantic grouping state (M2.6)
 
@@ -545,6 +615,7 @@ final class GraphModel {
         groupingError = nil
         aggregation.setMode(mode, assignments: clusterAssignments)
         explodedPositions = [:]
+        explodedAnchors = [:]
         await runLayout(generation: fetchGeneration)
         fillVisibleViewport(mode: mode, source: "grouping")
         groupingEpoch += 1
@@ -561,6 +632,7 @@ final class GraphModel {
         guard aggregation.mode == .semantic, payload != nil else { return }
         if await loadSemanticAssignments() {
             explodedPositions = [:]
+            explodedAnchors = [:]
             await runLayout(generation: fetchGeneration)
             fillVisibleViewport(mode: .semantic, source: "grouping")
             groupingEpoch += 1
@@ -605,6 +677,7 @@ final class GraphModel {
         groupingError = nil
         aggregation.setMode(.semantic, assignments: clusterAssignments)
         explodedPositions = [:]
+        explodedAnchors = [:]
         await runLayout(generation: fetchGeneration)
         fillVisibleViewport(mode: .semantic, source: "grouping")
         groupingEpoch += 1
@@ -625,7 +698,7 @@ final class GraphModel {
         distributionMethod = method
         persistDistributionMethod?(method)
         guard isGrouped, payload != nil else { return }
-        await runLayout(generation: fetchGeneration)
+        await runLayout(generation: fetchGeneration, strategy: .recompute)
         fillVisibleViewport(mode: aggregation.mode, source: "grouping")
         groupingEpoch += 1
     }
@@ -722,6 +795,7 @@ final class GraphModel {
         guard let group = agg.groups.first(where: { $0.id == groupID }) else { return }
         if aggregation.isExploded(groupID) {
             aggregation.collapse(groupID)
+            explodedAnchors[groupID] = nil
             for member in group.memberIDs {
                 explodedPositions[member] = nil
             }
@@ -985,11 +1059,12 @@ final class GraphModel {
                 layoutPositions = [:]
                 layoutConverged = false
                 layoutIterationsRun = 0
+                layoutTopology = nil
                 explodedPositions = [:]
+                explodedAnchors = [:]
                 phase = .empty
                 return
             }
-            phase = .populated
             // Semantic mode studies the SAME fetched universe: refresh the
             // cluster assignments with the graph (best-effort — on failure
             // the previous assignments stay and the inline error surfaces;
@@ -1003,21 +1078,27 @@ final class GraphModel {
                 if revisionRef() != nil {
                     aggregation.setMode(.none, assignments: [:])
                     explodedPositions = [:]
+                    explodedAnchors = [:]
                     semanticClusterCounts = nil
                     groupingError = "Semantic grouping is unavailable while viewing history — the vector index has no historical state. Return to Latest to group semantically."
                 } else {
                     await loadSemanticAssignments()
                 }
             }
+            guard generation == fetchGeneration else { return } // superseded during semantic refresh
             // Layout off the main actor (NFR-1: the UI stays responsive while
             // stabilizing; ForceLayout is Sendable so this is data-race-free).
-            await runLayout(generation: generation)
-            // The in-place refresh's fill: the NEW layout re-covers the
-            // visible viewport rect at the CURRENT zoom and pan (the
-            // fill-view invariants — the viewport value never moves).
-            if let fillSource {
+            let layoutUpdate = await runLayout(generation: generation, strategy: .automatic)
+            guard generation == fetchGeneration else { return } // superseded while layout ran
+            // The in-place refresh's fill applies only to a genuinely new
+            // full layout. Unchanged and additive refreshes must leave the
+            // existing positions exactly where the user is looking at them.
+            if let fillSource, layoutUpdate == .full {
                 fillVisibleViewport(mode: aggregation.mode, source: fillSource)
             }
+            // Publish `.populated` only after positions exist: the view must
+            // never render an empty canvas for a non-empty graph.
+            phase = .populated
         } catch {
             guard generation == fetchGeneration else { return }
             phase = .failed(AglogErrorDescription.describe(error))
@@ -1037,8 +1118,12 @@ final class GraphModel {
     /// method lands in `appliedDistributionMethod` for the trace and tests).
     /// Ungrouped layouts are UNTOUCHED (the readability gates on the plain
     /// force layout stand unchanged).
-    private func runLayout(generation: Int) async {
-        guard let payload else { return }
+    @discardableResult
+    private func runLayout(
+        generation: Int,
+        strategy: LayoutStrategy = .automatic
+    ) async -> LayoutUpdate {
+        guard let payload else { return .unchanged }
         let aggregated = isGrouped ? currentAggregation() : nil
         var ids: [String]
         var edges: [ForceLayout.LayoutLink]
@@ -1062,10 +1147,65 @@ final class GraphModel {
             layoutPositions = [:]
             layoutConverged = false
             layoutIterationsRun = 0
+            layoutTopology = nil
             appliedDistributionMethod = nil
             rebuildExplodedPositions()
             layoutEpoch += 1
-            return
+            return .empty
+        }
+        // EXPLODE-INVARIANT SIGNATURE: the topology identity is the
+        // canonical COLLAPSED aggregation, never the current explode-state
+        // render set. Exploded members are laid out locally (they are not
+        // ForceLayout ids), and their edges would otherwise rewire/dangle
+        // differently on every toggle — so a refresh right after an
+        // explode/collapse, or a member joining an existing group, must
+        // compare `.unchanged`. The actual layout ids/edges above stay
+        // explode-state for ForceLayout and the distribution arrangement.
+        let topology: LayoutTopology
+        if aggregated != nil {
+            var collapsedState = AggregationState(mode: aggregation.mode)
+            collapsedState.updateClusterAssignments(aggregation.clusterAssignments)
+            let collapsed = GraphAggregation.build(
+                nodes: visibleNodes,
+                links: payload.links,
+                state: collapsedState
+            )
+            topology = LayoutTopology(
+                mode: aggregation.mode,
+                ids: collapsed.individualIDs + collapsed.groups.map(\.id),
+                links: collapsed.links.map {
+                    ForceLayout.LayoutLink(source: $0.source, target: $0.target)
+                }
+            )
+        } else {
+            topology = LayoutTopology(mode: .none, ids: ids, links: edges)
+        }
+        if strategy == .automatic, !layoutPositions.isEmpty, let current = layoutTopology {
+            if current == topology {
+                rebuildExplodedPositions()
+                return .unchanged
+            }
+            // ADDITIONS ONLY (same mode, every previous id/edge still present
+            // and no edge rewiring): keep every old CGPoint exactly and place
+            // only genuinely new ids. Any removal falls through to the full
+            // deterministic layout.
+            let currentIDs = Set(current.ids)
+            let currentEdges = Set(current.edges)
+            if current.mode == topology.mode,
+               currentIDs.isSubset(of: Set(topology.ids)),
+               currentEdges.isSubset(of: Set(topology.edges)),
+               current.ids.allSatisfy({ layoutPositions[$0] != nil }) {
+                let newIDs = topology.ids.filter { !currentIDs.contains($0) }
+                layoutPositions = Self.positionsAdding(
+                    newIDs,
+                    to: layoutPositions,
+                    links: edges
+                )
+                layoutTopology = topology
+                rebuildExplodedPositions()
+                layoutEpoch += 1
+                return .incremental
+            }
         }
         let layout = ForceLayout(
             nodes: ids.map { ForceLayout.LayoutNode(id: $0) },
@@ -1108,13 +1248,123 @@ final class GraphModel {
             aspect: aspect
         )
         let result = await computed
-        guard generation == fetchGeneration else { return } // superseded by a newer filter change
+        guard generation == fetchGeneration else { return .unchanged } // superseded by a newer filter change
         layoutPositions = result.positions
+        layoutTopology = topology
         layoutConverged = result.converged
         layoutIterationsRun = result.iterationsRun
         appliedDistributionMethod = result.appliedMethod
         rebuildExplodedPositions()
         layoutEpoch += 1
+        return .full
+    }
+
+    /// Deterministic placement for additive live updates: existing positions
+    /// are copied verbatim; each new id (sorted) anchors on the centroid of
+    /// its already-positioned neighbors, falling back to the centroid of all
+    /// positioned nodes. Preferred radii are searched in a fixed 16-point
+    /// compass order and the first candidate with at least 24pt clearance wins.
+    /// If the local neighborhood is too dense, an escape radius beyond the
+    /// farthest existing point guarantees the floor by construction. Already
+    /// placed new nodes join the clearance set, and strict improvement keeps
+    /// ties deterministic. No existing point is ever mutated.
+    private static func positionsAdding(
+        _ newIDs: [String],
+        to existing: [String: CGPoint],
+        links: [ForceLayout.LayoutLink]
+    ) -> [String: CGPoint] {
+        var positions = existing
+        var adjacency: [String: [String]] = [:]
+        for link in links {
+            adjacency[link.source, default: []].append(link.target)
+            adjacency[link.target, default: []].append(link.source)
+        }
+        let minimumClearance: CGFloat = 24
+        let compassPointCount = 16
+        let preferredRadii = [4, 6, 8, 12, 16].map {
+            CGFloat($0) * GraphViewport.baseNodeRadius
+        }
+
+        func centroid(_ points: [CGPoint]) -> CGPoint {
+            let sum = points.reduce(CGPoint.zero) {
+                CGPoint(x: $0.x + $1.x, y: $0.y + $1.y)
+            }
+            return CGPoint(
+                x: sum.x / CGFloat(points.count),
+                y: sum.y / CGFloat(points.count)
+            )
+        }
+
+        func candidate(around anchor: CGPoint, radius: CGFloat, step: Int) -> CGPoint {
+            let angle = 2 * Double.pi * Double(step) / Double(compassPointCount)
+            return CGPoint(
+                x: anchor.x + radius * CGFloat(cos(angle)),
+                y: anchor.y + radius * CGFloat(sin(angle))
+            )
+        }
+
+        func clearance(of point: CGPoint) -> CGFloat {
+            var result = CGFloat.greatestFiniteMagnitude
+            for existingPoint in positions.values {
+                result = min(
+                    result,
+                    hypot(point.x - existingPoint.x, point.y - existingPoint.y)
+                )
+            }
+            return result
+        }
+
+        for id in newIDs.sorted() {
+            let neighborPoints = Array(Set(adjacency[id] ?? []))
+                .sorted()
+                .compactMap { positions[$0] }
+            let anchor: CGPoint
+            if !neighborPoints.isEmpty {
+                anchor = centroid(neighborPoints)
+            } else if !positions.isEmpty {
+                anchor = centroid(positions.keys.sorted().compactMap { positions[$0] })
+            } else {
+                anchor = CGPoint(x: 500, y: 500)
+            }
+
+            var placedPoint: CGPoint?
+            search: for radius in preferredRadii {
+                for step in 0..<compassPointCount {
+                    let point = candidate(around: anchor, radius: radius, step: step)
+                    if clearance(of: point) >= minimumClearance {
+                        placedPoint = point
+                        break search
+                    }
+                }
+            }
+
+            if placedPoint == nil {
+                // Every point is within `maxDistance` of the anchor. A radius
+                // beyond that by the floor clears every point by the triangle
+                // inequality; the epsilon keeps the guarantee above 24 even
+                // after CGFloat/trigonometric rounding.
+                let maxDistance = positions.values.reduce(CGFloat(0)) { result, point in
+                    max(result, hypot(anchor.x - point.x, anchor.y - point.y))
+                }
+                let escapeRadius = maxDistance + minimumClearance + 0.001
+                var bestPoint = candidate(around: anchor, radius: escapeRadius, step: 0)
+                var bestClearance = -CGFloat.greatestFiniteMagnitude
+                for step in 0..<compassPointCount {
+                    let point = candidate(around: anchor, radius: escapeRadius, step: step)
+                    let pointClearance = clearance(of: point)
+                    // Strict improvement only: exact ties keep the earlier
+                    // compass point, making the fallback deterministic too.
+                    if pointClearance > bestClearance {
+                        bestClearance = pointClearance
+                        bestPoint = point
+                    }
+                }
+                placedPoint = bestPoint
+            }
+
+            positions[id] = placedPoint
+        }
+        return positions
     }
 
     /// The layout + distribution computation `runLayout` runs as a
@@ -1166,18 +1416,142 @@ final class GraphModel {
 
     /// Recompute every exploded group's member ring around the super-node's
     /// CURRENT position (drag overrides and the latest layout both count).
+    ///
+    /// Stability rule: a group's existing members are never re-slotted. If
+    /// the group has a previous anchor, its members move rigidly by the
+    /// anchor delta (an unchanged anchor means byte-identical positions)
+    /// and only members without a position are placed. A first explode uses
+    /// the canonical full ring.
     private func rebuildExplodedPositions() {
         guard isGrouped else {
             explodedPositions = [:]
+            explodedAnchors = [:]
             return
         }
+        let previousPositions = explodedPositions
+        let previousAnchors = explodedAnchors
         var rebuilt: [String: CGPoint] = [:]
-        for group in currentAggregation().groups where aggregation.isExploded(group.id) {
+        var anchors: [String: CGPoint] = [:]
+        var pendingNewMembers: [(memberIDs: [String], memberCount: Int, anchor: CGPoint)] = []
+        let groups = currentAggregation().groups.sorted { $0.id < $1.id }
+        // Pass 1: anchors + rigid translation of every existing member.
+        // First explodes place their canonical full ring here too.
+        for group in groups where aggregation.isExploded(group.id) {
             guard let anchor = dragPositions[group.id] ?? layoutPositions[group.id] else { continue }
-            for (member, position) in GraphAggregation.explodedMemberPositions(group: group, around: anchor) {
-                rebuilt[member] = position
+            anchors[group.id] = anchor
+            guard let oldAnchor = previousAnchors[group.id] else {
+                // First explode: the canonical full ring (current behavior).
+                for (member, position) in GraphAggregation.explodedMemberPositions(
+                    group: group,
+                    around: anchor
+                ) {
+                    rebuilt[member] = position
+                }
+                continue
+            }
+            let delta = CGPoint(x: anchor.x - oldAnchor.x, y: anchor.y - oldAnchor.y)
+            var newMemberIDs: [String] = []
+            for member in group.memberIDs {
+                if let previous = previousPositions[member] {
+                    rebuilt[member] = CGPoint(x: previous.x + delta.x, y: previous.y + delta.y)
+                } else {
+                    newMemberIDs.append(member)
+                }
+            }
+            if !newMemberIDs.isEmpty {
+                pendingNewMembers.append((
+                    memberIDs: newMemberIDs,
+                    memberCount: group.memberIDs.count,
+                    anchor: anchor
+                ))
             }
         }
+        // Pass 2: place ONLY the new members. Every existing member (all
+        // groups) is already in `rebuilt`, so clearance covers them plus
+        // previously placed new members; groups stay id-ordered.
+        for pending in pendingNewMembers {
+            Self.placeNewExplodedMembers(
+                pending.memberIDs,
+                memberCount: pending.memberCount,
+                around: pending.anchor,
+                into: &rebuilt
+            )
+        }
         explodedPositions = rebuilt
+        explodedAnchors = anchors
+    }
+
+    /// Deterministic placement for members that appeared in an already-
+    /// exploded group. Existing members are NEVER moved: candidates start
+    /// at the group's ring radius, expand in 24pt steps, and the first of
+    /// 16 compass points with at least 24pt clearance from every already-
+    /// placed member wins. If the bounded search finds nothing, an escape
+    /// radius beyond the farthest placed member guarantees the floor; the
+    /// best of the 16 compass points (strict improvement, earliest wins)
+    /// keeps the fallback deterministic too.
+    private static func placeNewExplodedMembers(
+        _ newMemberIDs: [String],
+        memberCount: Int,
+        around anchor: CGPoint,
+        into positions: inout [String: CGPoint]
+    ) {
+        guard !newMemberIDs.isEmpty else { return }
+        let minimumClearance: CGFloat = 24
+        let compassPointCount = 16
+        let ringRadius = max(60, 24 * Double(memberCount).squareRoot())
+
+        func candidate(radius: CGFloat, step: Int) -> CGPoint {
+            let angle = 2 * Double.pi * Double(step) / Double(compassPointCount)
+            return CGPoint(
+                x: anchor.x + radius * CGFloat(cos(angle)),
+                y: anchor.y + radius * CGFloat(sin(angle))
+            )
+        }
+
+        func clearance(of point: CGPoint) -> CGFloat {
+            positions.values.reduce(CGFloat.greatestFiniteMagnitude) { result, placed in
+                min(result, hypot(point.x - placed.x, point.y - placed.y))
+            }
+        }
+
+        for id in newMemberIDs.sorted() {
+            let maxDistance = positions.values.reduce(CGFloat(0)) { result, placed in
+                max(result, hypot(anchor.x - placed.x, anchor.y - placed.y))
+            }
+            // Any radius past maxDistance + clearance clears every placed
+            // point by the triangle inequality, so this search is bounded;
+            // the escape below handles rounding at the boundary.
+            let searchLimit = max(ringRadius, maxDistance + minimumClearance)
+            var placedPoint: CGPoint?
+            var radius = ringRadius
+            while radius <= searchLimit, placedPoint == nil {
+                for step in 0..<compassPointCount {
+                    let point = candidate(radius: radius, step: step)
+                    if clearance(of: point) >= minimumClearance {
+                        placedPoint = point
+                        break
+                    }
+                }
+                radius += 24
+            }
+
+            if placedPoint == nil {
+                let escapeRadius = maxDistance + minimumClearance + 0.001
+                var bestPoint = candidate(radius: escapeRadius, step: 0)
+                var bestClearance = -CGFloat.greatestFiniteMagnitude
+                for step in 0..<compassPointCount {
+                    let point = candidate(radius: escapeRadius, step: step)
+                    let pointClearance = clearance(of: point)
+                    // Strict improvement only: exact ties keep the earlier
+                    // compass point, making the fallback deterministic too.
+                    if pointClearance > bestClearance {
+                        bestClearance = pointClearance
+                        bestPoint = point
+                    }
+                }
+                placedPoint = bestPoint
+            }
+            positions[id] = placedPoint
+        }
     }
 }

@@ -398,11 +398,11 @@ enum GroupedArrangement: Sendable {
         //     rank + jitter. Rank preserves the force layout's LOCAL
         //     adjacency inside the band (angular restructuring was measured
         //     worse: same-bearing neighbors stay neighbors).
-        do {
-            let boundsBase = 2 * bandIndex[1]!
+        if let class1 = classOf[1], !class1.isEmpty, let class1Band = bandIndex[1] {
+            let boundsBase = 2 * class1Band
             let low = bounds[boundsBase]
             let high = bounds[boundsBase + 1]
-            let ranked = classOf[1]!
+            let ranked = class1
                 .map { id in (id: id, radius: forceRadius(id)) }
                 .sorted { a, b in a.radius != b.radius ? a.radius < b.radius : a.id < b.id }
             let count = ranked.count
@@ -421,11 +421,11 @@ enum GroupedArrangement: Sendable {
         //     (has-class-1-parent, force-radius) rank + jitter — nodes whose
         //     class-1 parent sits just across the gap rank toward the band's
         //     INNER edge, so parent→child edges cross mostly the gap.
-        do {
-            let boundsBase = 2 * (bandIndex[2] ?? bandIndex[1]!)
+        if let class2 = classOf[2], !class2.isEmpty, let class2Band = bandIndex[2] {
+            let boundsBase = 2 * class2Band
             let low = bounds[boundsBase]
             let high = bounds[boundsBase + 1]
-            let ranked = (classOf[2] ?? [])
+            let ranked = class2
                 .map { id in (id: id, hasParent: parentOf[id] != nil, radius: forceRadius(id)) }
                 .sorted { a, b in
                     if a.hasParent != b.hasParent { return a.hasParent }

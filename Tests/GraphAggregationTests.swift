@@ -84,6 +84,53 @@ struct GraphAggregationTests {
         #expect(agg.groupOf["Activity/a3"] == "group:project:Project/xdmod")
     }
 
+    @Test func projectGroupingWithHiddenSessionOmitsMiddleClassAndArranges() throws {
+        let payload = try JSONDecoder().decode(GraphPayload.self, from: Data(#"""
+        {"nodes":[
+          {"id":"Activity/a1","type":"Activity","label":"a1"},
+          {"id":"Session/s1","type":"Session","label":"s1"},
+          {"id":"Project/p1","type":"Project","label":"p1"},
+          {"id":"Concept/unrelated","type":"Concept","label":"unrelated"}
+        ],"links":[
+          {"source":"Activity/a1","target":"Session/s1","rel":"session"},
+          {"source":"Session/s1","target":"Project/p1","rel":"project"}
+        ]}
+        """#.utf8))
+        let visible = payload.nodes.filter { $0.type != .session }
+        let agg = GraphAggregation.build(
+            nodes: visible,
+            links: payload.links,
+            state: AggregationState(mode: .project)
+        )
+        #expect(agg.groups.map(\.id) == ["group:project:Project/p1"])
+
+        let classes = GroupedArrangement.classes(
+            groups: agg.groups,
+            individualIDs: agg.individualIDs,
+            links: agg.links,
+            mode: .project
+        )
+        #expect(classes["group:project:Project/p1"] == 0)
+        #expect(classes["Project/p1"] == 0)
+        #expect(classes["Concept/unrelated"] == 2)
+        #expect(!classes.values.contains(1), "the hidden session leaves no direct satellites")
+
+        let ids = agg.individualIDs + agg.groups.map(\.id)
+        let positions = Dictionary(uniqueKeysWithValues: ids.enumerated().map { index, id in
+            (id, CGPoint(x: 200 + Double(index) * 200, y: 300 + Double(index) * 200))
+        })
+        let arranged = GroupedArrangement.arrange(
+            positions: positions,
+            classes: classes,
+            links: GroupedArrangement.resolvedLinks(agg.links, groups: agg.groups),
+            seed: 0
+        )
+        for id in ids {
+            let point = try #require(arranged[id], "\\(id) must be positioned")
+            #expect(point.x.isFinite && point.y.isFinite, "\\(id) must have finite coordinates")
+        }
+    }
+
     // MARK: - Kind grouping (every node by type)
 
     @Test func kindGroupsEveryNodeByType() throws {
