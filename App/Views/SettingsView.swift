@@ -136,9 +136,14 @@ private struct SettingsConfigForm: View {
             }
             Section {
                 HStack {
-                    TextField("Binary path", text: $config.binaryPathOverride)
-                        .accessibilityIdentifier("settings.binaryPathField")
-                        .truncationMode(.middle)
+                    // Per the SwiftUI docs ("Text field prompts"), a macOS Form
+                    // renders a TextField prompt as in-field placeholder text —
+                    // so the auto-probe hint rides the prompt and is visible
+                    // exactly when the field is empty (the only state where it
+                    // matters) instead of as a detached row under the field.
+                    TextField("Binary path", text: $config.binaryPathOverride, prompt: Text("Empty = auto-probe"))
+                    .accessibilityIdentifier("settings.binaryPathField")
+                    .truncationMode(.middle)
                     #if os(macOS)
                     Button("Choose…") {
                         let panel = NSOpenPanel()
@@ -160,9 +165,6 @@ private struct SettingsConfigForm: View {
                     .accessibilityIdentifier("settings.binaryChooseButton")
                     #endif
                 }
-                Text("Empty = auto-probe.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
                 if let resolved = resolvedBinary {
                     LabeledContent("Auto-probe resolves", value: resolved.path)
                         .font(.system(.footnote, design: .monospaced))
