@@ -24,45 +24,15 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		10000000000000000000000f /* Aglog.app */ = {
-			isa = PBXFileReference;
-			explicitFileType = wrapper.application;
-			includeInIndex = 0;
-			path = Aglog.app;
-			sourceTree = BUILT_PRODUCTS_DIR;
-		};
-		100000000000000000000010 /* AglogTests.xctest */ = {
-			isa = PBXFileReference;
-			explicitFileType = wrapper.cfbundle;
-			includeInIndex = 0;
-			path = AglogTests.xctest;
-			sourceTree = BUILT_PRODUCTS_DIR;
-		};
-		10000000000000000000001b /* AglogUITests.xctest */ = {
-			isa = PBXFileReference;
-			explicitFileType = wrapper.cfbundle;
-			includeInIndex = 0;
-			path = AglogUITests.xctest;
-			sourceTree = BUILT_PRODUCTS_DIR;
-		};
+		10000000000000000000000f /* Aglog.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Aglog.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		100000000000000000000010 /* AglogTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AglogTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		10000000000000000000001b /* AglogUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AglogUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		100000000000000000000002 /* App */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = App;
-			sourceTree = "<group>";
-		};
-		100000000000000000000003 /* Tests */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = Tests;
-			sourceTree = "<group>";
-		};
-		10000000000000000000001c /* UITests */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = UITests;
-			sourceTree = "<group>";
-		};
+		100000000000000000000002 /* App */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = App; sourceTree = "<group>"; };
+		100000000000000000000003 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
+		10000000000000000000001c /* UITests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = UITests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -90,16 +60,6 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		100000000000000000000012 = {
-			isa = PBXGroup;
-			children = (
-				100000000000000000000002 /* App */,
-				100000000000000000000003 /* Tests */,
-				10000000000000000000001c /* UITests */,
-				100000000000000000000011 /* Products */,
-			);
-			sourceTree = "<group>";
-		};
 		100000000000000000000011 /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -108,6 +68,16 @@
 				10000000000000000000001b /* AglogUITests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		100000000000000000000012 = {
+			isa = PBXGroup;
+			children = (
+				100000000000000000000002 /* App */,
+				100000000000000000000003 /* Tests */,
+				10000000000000000000001c /* UITests */,
+				100000000000000000000011 /* Products */,
+			);
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -192,7 +162,7 @@
 				LastUpgradeCheck = 1600;
 			};
 			buildConfigurationList = 100000000000000000000006 /* Build configuration list for PBXProject "Aglog" */;
-			compatibilityVersion = "Xcode 16.0";
+			compatibilityVersion = "Xcode 16.0.Superseded.1";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -263,12 +233,12 @@
 /* Begin PBXTargetDependency section */
 		10000000000000000000001a /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 100000000000000000000004;
+			target = 100000000000000000000004 /* Aglog */;
 			targetProxy = 100000000000000000000019 /* PBXContainerItemProxy */;
 		};
 		100000000000000000000020 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 100000000000000000000004;
+			target = 100000000000000000000004 /* Aglog */;
 			targetProxy = 10000000000000000000001f /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
@@ -322,10 +292,7 @@
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = (
-					"$(inherited)",
-					DEBUG,
-				);
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 6.0;
 			};
