@@ -914,14 +914,31 @@ final class GraphModel {
     /// Fit to View (⌘0): the scale-reset counterpart to Recenter. Returns
     /// whether a fit was applied — the view's once-per-picture auto-fit
     /// latches on it (retries until the canvas has a size).
+    ///
+    /// NON-SILENT FLOOR: when the required fit scale falls below
+    /// `GraphViewport.minimumScale`, the fit cannot show the whole graph —
+    /// `GraphViewport.fitting` still delivers the best-effort viewport
+    /// (floor scale, content bounds' center at the canvas center), and the
+    /// `fit_floor` trace line records the clamp (`req=` vs `floor=`) so the
+    /// "⌘0 does nothing" report is diagnosable from the evidence log.
     @discardableResult
     func fitToView() -> Bool {
         guard let size = canvasSize else { return false }
         let bounds = contentBounds
         guard bounds.width > 0, bounds.height > 0 else { return false }
         let before = viewport
+        let required = GraphViewport.requiredFitScale(contentBounds: bounds, in: size)
         viewport = GraphViewport.fitting(contentBounds: bounds, in: size)
         traceViewport("fit", before)
+        if required < GraphViewport.minimumScale {
+            AglogTrace.event("fit_floor", fields: [
+                "req=\(AglogTrace.num4(required))",
+                "floor=\(AglogTrace.num4(GraphViewport.minimumScale))",
+                "bounds=\(AglogTrace.rect(bounds))",
+                "canvas=\(AglogTrace.sz(size))",
+                "viewport=\(AglogTrace.vp(viewport))",
+            ])
+        }
         return true
     }
 
@@ -1223,7 +1240,9 @@ final class GraphModel {
         // visible rect instead of cropping the overflowing axis (the
         // semantic giant-cluster + singletons universe read as "a few nodes
         // closely grouped in the middle and the rest outside the
-        // viewport"). No canvas (tests/previews): aspect 1 — the square
+        // viewport"). The same aspect now also maps the UNGROUPED force
+        // output (the fill×fit divergence fix — see `arrangedLayout`).
+        // No canvas (tests/previews): aspect 1 — the square
         // band math, byte-identical to the pure gates.
         let aspect: Double = {
             guard let size = canvasSize, size.width > 0, size.height > 0 else { return 1 }
@@ -1382,7 +1401,16 @@ final class GraphModel {
         crossingRadius: CGFloat,
         aspect: Double = 1
     ) -> (positions: [String: CGPoint], converged: Bool, iterationsRun: Int, appliedMethod: DistributionMethod?) {
-        let computed = layout.compute()
+        // ASPECT-AWARE NORMALIZATION (the fill×fit divergence source fix):
+        // the UNGROUPED output maps the square-normalized force result onto
+        // the canvas aspect HERE (stretch cap 4, both factors ≥ 1 — see
+        // `AspectMapping`), so the live-refresh cover-fill no longer
+        // overfills the short axis and ⌘0's re-fit stops compounding. The
+        // GROUPED paths keep the SQUARE force output: their arrangement
+        // (`GroupedArrangement.arrange(aspect:)`, including the single-class
+        // passthrough) applies the same mapping exactly once — computing it
+        // here too would stretch twice.
+        let computed = layout.compute(aspect: classes == nil ? aspect : 1)
         guard let classes else {
             // Ungrouped: the plain force layout — no distribution in play.
             return (computed.positions, computed.converged, computed.iterationsRun, nil)

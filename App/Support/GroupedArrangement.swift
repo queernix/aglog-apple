@@ -94,11 +94,6 @@ enum GroupedArrangement: Sendable {
         /// Area per node used to size a band's annulus (square packing —
         /// hexagonal needs less, so this leaves margin).
         static let bandAreaPerNodeScale: Double = 1.15
-        /// The visible-rect aspect clamp (see ASPECT-NATIVE OUTPUT): a
-        /// degenerate sliver would flatten the cloud — macOS window sizes
-        /// stay far inside this range, the clamp only guards the math.
-        static let aspectLowerBound: Double = 0.25
-        static let aspectUpperBound: Double = 4
 
         static func separationTarget(nodeCount: Int) -> Double {
             let available = outputSide - 2 * outputMargin
@@ -269,23 +264,15 @@ enum GroupedArrangement: Sendable {
         aspect: Double = 1
     ) -> [String: CGPoint] {
         let center = CGPoint(x: Constant.outputSide / 2, y: Constant.outputSide / 2)
-        // Aspect mapping (see ASPECT-NATIVE OUTPUT): stretch the LARGER axis
-        // only — both factors ≥ 1, so no pairwise separation shrinks. The
-        // clamp keeps degenerate slivers (a 10:1 canvas cannot occur, but a
-        // guard costs nothing) from flattening the cloud.
-        let clampedAspect = min(max(aspect, Constant.aspectLowerBound), Constant.aspectUpperBound)
-        let stretchX = clampedAspect >= 1 ? clampedAspect : 1
-        let stretchY = clampedAspect >= 1 ? 1 : 1 / clampedAspect
+        // Aspect mapping (see ASPECT-NATIVE OUTPUT, now the SHARED
+        // `AspectMapping` helper — the ungrouped ForceLayout output maps
+        // through it too): stretch the LARGER axis only — both factors
+        // ≥ 1, so no pairwise separation shrinks. The clamp keeps
+        // degenerate slivers (a 10:1 canvas cannot occur, but a guard
+        // costs nothing) from flattening the cloud.
+        let (stretchX, stretchY) = AspectMapping.stretchFactors(for: aspect)
         func aspectMapped(_ input: [String: CGPoint]) -> [String: CGPoint] {
-            guard stretchX != 1 || stretchY != 1 else { return input }
-            var mapped = input
-            for (id, point) in input {
-                mapped[id] = CGPoint(
-                    x: center.x + (point.x - center.x) * stretchX,
-                    y: center.y + (point.y - center.y) * stretchY
-                )
-            }
-            return mapped
+            AspectMapping.applied(to: input, aspect: aspect, side: Constant.outputSide)
         }
         // Canonical order: id-sorted, positioned AND classified only.
         let ids = positions.keys.filter { classes[$0] != nil }.sorted()

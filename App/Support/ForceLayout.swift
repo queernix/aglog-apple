@@ -59,7 +59,10 @@ public struct ForceLayout: Sendable {
     }
 
     /// The layout output. Positions are normalized into a fixed square canvas
-    /// `[0, side] × [0, side]` (with margin), so callers don't rescale per graph.
+    /// `[0, side] × [0, side]` (with margin), so callers don't rescale per
+    /// graph; `compute(aspect:)` then maps that square output onto the
+    /// canvas's aspect (the bounded anisotropic `AspectMapping` — stretch
+    /// cap 4, both factors ≥ 1, aspect 1 = the identity square output).
     public struct Result: Equatable, Sendable {
         public let positions: [String: CGPoint]
         public let iterationsRun: Int
@@ -163,7 +166,20 @@ public struct ForceLayout: Sendable {
 
     // MARK: - Simulation
 
-    public func compute() -> Result {
+    /// Run the layout. `aspect` (the canvas's width/height, default 1) maps
+    /// the square-normalized output onto the canvas's aspect at the very end
+    /// — the ASPECT-AWARE NORMALIZATION source fix for the fill×fit
+    /// divergence (see `AspectMapping`): the live-refresh cover-fill
+    /// (`GraphModel.fillVisibleViewport`) scales uniformly, so a square
+    /// bounding box on a non-square canvas overfilled the short axis 1.6×,
+    /// and ⌘0's re-fit to the overfilled bounds compounded per live-removal
+    /// cycle until the required scale fell below the fit floor. Both stretch
+    /// factors are ≥ 1, so the separation polish's guarantees survive the
+    /// mapping; the degenerate n ≤ 1 outputs sit ON the canvas center, which
+    /// the mapping leaves unchanged. Deterministic: same inputs ⇒ same
+    /// output, and `aspect` 1 is the identity (byte-identical to the
+    /// pre-aspect square output — the pure square-canvas gates stand).
+    public func compute(aspect: Double = 1) -> Result {
         let n = ids.count
         let center = CGPoint(x: Constant.outputSide / 2, y: Constant.outputSide / 2)
         guard n > 1 else {
@@ -376,7 +392,13 @@ public struct ForceLayout: Sendable {
         for i in 0..<n {
             positions[ids[i]] = CGPoint(x: x[i], y: y[i])
         }
-        return Result(positions: positions, iterationsRun: iterationsRun, converged: converged)
+        // Aspect-aware output: map the square canvas onto the canvas's aspect
+        // (identity at aspect 1 — see compute(aspect:)).
+        return Result(
+            positions: AspectMapping.applied(to: positions, aspect: aspect),
+            iterationsRun: iterationsRun,
+            converged: converged
+        )
     }
 
     // MARK: - Polish passes (deterministic, fixed-order sweeps)

@@ -192,16 +192,38 @@ struct GraphViewport: Equatable, Sendable {
 
     // MARK: - Fit (⌘0) and Recenter
 
+    /// The scale ⌘0 NEEDS to show the whole content inside the fit padding —
+    /// the uncapped, pre-floor form of `fitting`'s scale. Callers compare it
+    /// against `minimumScale` to DETECT the floor clamp: `fitting` always
+    /// produces a viewport, but a required scale below the floor means the
+    /// whole graph cannot be shown and the fit delivered the best-effort
+    /// view instead (the diagnosable form of the fit floor).
+    static func requiredFitScale(contentBounds: CGRect, in canvasSize: CGSize) -> CGFloat {
+        guard contentBounds.width > 0, contentBounds.height > 0,
+              canvasSize.width > 2 * fitPadding, canvasSize.height > 2 * fitPadding
+        else { return 1 }
+        return min(
+            (canvasSize.width - 2 * fitPadding) / contentBounds.width,
+            (canvasSize.height - 2 * fitPadding) / contentBounds.height
+        )
+    }
+
     /// Fit the content into the canvas (the scale-reset counterpart to
     /// recenter): content centered, scale fit and capped at 1 (legibility).
+    ///
+    /// NON-SILENT FLOOR: when the required scale (see `requiredFitScale`)
+    /// falls below `minimumScale`, the returned viewport is the BEST EFFORT —
+    /// floor scale with the content bounds' center exactly at the canvas
+    /// center (the same centering as any fit, so ⌘0 always re-centers,
+    /// never a silent no-op) — while the content overflows off screen.
+    /// Callers detect this via `requiredFitScale` and surface it
+    /// (GraphModel traces `ev=fit_floor`); `minimumScale` itself is
+    /// unchanged.
     static func fitting(contentBounds: CGRect, in canvasSize: CGSize) -> GraphViewport {
         guard contentBounds.width > 0, contentBounds.height > 0,
               canvasSize.width > 2 * fitPadding, canvasSize.height > 2 * fitPadding
         else { return GraphViewport() }
-        let fitted = min(
-            (canvasSize.width - 2 * fitPadding) / contentBounds.width,
-            (canvasSize.height - 2 * fitPadding) / contentBounds.height
-        )
+        let fitted = requiredFitScale(contentBounds: contentBounds, in: canvasSize)
         let scale = min(max(fitted, minimumScale), 1)
         return GraphViewport(
             scale: scale,

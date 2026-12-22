@@ -504,4 +504,137 @@ struct LiveUpdateStabilityTests {
         #expect(model.layoutEpoch == epochBefore)
         #expect(model.layoutPositions == positionsBefore)
     }
+
+    // MARK: - Fill×fit viewport divergence regression (live-removal report)
+
+    /// Hub-heavy dogfood-shaped fixture: 2 projects, 4 sessions, 3 concept
+    /// hubs with satellites each, hub-hub co-mentions — the shape whose
+    /// removal-triggered full relayouts exposed the fill×fit divergence.
+    private func hubGraph(
+        satelliteCount: Int
+    ) -> (nodes: [(id: String, type: String, label: String)], links: [(source: String, target: String, rel: String)]) {
+        var nodes: [(id: String, type: String, label: String)] = [
+            ("Project/p1", "Project", "p1"), ("Project/p2", "Project", "p2"),
+            ("Session/s1", "Session", "s1"), ("Session/s2", "Session", "s2"),
+            ("Session/s3", "Session", "s3"), ("Session/s4", "Session", "s4"),
+            ("Concept/h1", "Concept", "h1"), ("Concept/h2", "Concept", "h2"),
+            ("Concept/h3", "Concept", "h3"),
+        ]
+        var links: [(source: String, target: String, rel: String)] = [
+            ("Session/s1", "Project/p1", "project"), ("Session/s2", "Project/p1", "project"),
+            ("Session/s3", "Project/p2", "project"), ("Session/s4", "Project/p2", "project"),
+            ("Concept/h1", "Concept/h2", "co_mention"), ("Concept/h2", "Concept/h3", "co_mention"),
+            ("Concept/h1", "Project/p1", "mentions"),
+        ]
+        for h in 1...3 {
+            for k in 0..<satelliteCount {
+                let a = "Activity/a\(h)_\(k)"
+                nodes.append((a, "Activity", "a\(h)_\(k)"))
+                links.append((a, "Concept/h\(h)", "mentions")) // satellite → hub
+                links.append((a, "Session/s\((k % 4) + 1)", "session")) // satellite → session
+            }
+        }
+        return (nodes, links)
+    }
+
+    /// The fill×fit divergence loop (the "impossible to fit the graph"
+    /// regression): ForceLayout normalized every ungrouped output to a
+    /// SQUARE [40,960]² canvas, so on a non-square window the live-refresh
+    /// cover-fill overfilled the short axis, and the user's ⌘0 re-fit to the
+    /// overfilled bounds shrank the scale ~0.575× per cycle; the next fill
+    /// then covered the enlarged visible rect — compounding until the
+    /// required fit scale fell below `minimumScale` and the silent clamp
+    /// made ⌘0 a no-op. Aspect-aware normalization (the layout output now
+    /// carries the canvas aspect) must make the fill×fit loop idempotent:
+    /// every removal+fit cycle keeps the whole graph showable.
+    @Test func liveRemovalsNeverMakeFitToViewUnableToShowTheGraph() async throws {
+        let canvas = CGSize(width: 1600, height: 1000) // the real app's non-square window
+        var graph = hubGraph(satelliteCount: 12)
+        let service = StubGraphService(graphResult: .success(makePayload(nodes: graph.nodes, links: graph.links)))
+        let model = GraphModel(service: { service })
+        model.canvasSize = canvas
+        await model.load()
+        model.fitToView()
+
+        for cycle in 1...12 {
+            // Live days-window slide: the oldest satellite of hub 1 drops out.
+            let victim = "Activity/a1_\(cycle - 1)"
+            graph.nodes.removeAll { $0.id == victim }
+            graph.links.removeAll { $0.source == victim || $0.target == victim }
+            service.graphResult = .success(makePayload(nodes: graph.nodes, links: graph.links))
+            await model.refreshInPlace(source: "live-refresh")
+            model.fitToView() // the user presses ⌘0 when the fill crops content
+
+            let bounds = model.contentBounds
+            let required = min(
+                (canvas.width - 2 * GraphViewport.fitPadding) / bounds.width,
+                (canvas.height - 2 * GraphViewport.fitPadding) / bounds.height
+            )
+            let scaleMessage = "cycle \(cycle): fit now requires scale \(String(format: "%.4f", required)) "
+                + "< floor \(GraphViewport.minimumScale) — ⌘0 can never show the whole graph "
+                + "(bounds \(Int(bounds.width))x\(Int(bounds.height)))"
+            #expect(required >= GraphViewport.minimumScale, Comment(stringLiteral: scaleMessage))
+            // The stronger, user-visible form: everything on screen after fit.
+            let visible = CGRect(
+                x: model.viewport.toGraph(.zero).x,
+                y: model.viewport.toGraph(.zero).y,
+                width: canvas.width / model.viewport.scale,
+                height: canvas.height / model.viewport.scale
+            )
+            let visibleMessage = "cycle \(cycle): after ⌘0 the content bounds \(bounds) exceed the visible rect \(visible)"
+            #expect(visible.contains(bounds.insetBy(dx: -1, dy: -1)), Comment(stringLiteral: visibleMessage))
+        }
+    }
+
+    /// The fit floor must never be SILENT (the terminal state the divergence
+    /// loop used to reach): when the content cannot fit even at
+    /// `minimumScale`, ⌘0 still delivers the best-effort viewport — floor
+    /// scale, the content bounds' CENTER exactly at the canvas center (a
+    /// re-center, never a no-op) — and records the clamp in the trace
+    /// (`ev=fit_floor`), so "⌘0 does nothing" is diagnosable from the
+    /// evidence log.
+    @Test func fitBelowTheScaleFloorIsBestEffortCenteredAndNeverSilent() async throws {
+        let canvas = CGSize(width: 1600, height: 1000)
+        let graph = hubGraph(satelliteCount: 12)
+        let service = StubGraphService(graphResult: .success(makePayload(nodes: graph.nodes, links: graph.links)))
+        let model = GraphModel(service: { service })
+        model.canvasSize = canvas
+        await model.load()
+        model.fitToView()
+        // The user zoomed all the way out trying to see everything…
+        model.setZoomScale(GraphViewport.minimumScale)
+        // …then a live removal triggers a full relayout whose fill
+        // cover-fills the (huge) visible rect — the required fit scale
+        // falls below the floor.
+        var pruned = graph
+        let victim = "Activity/a1_0"
+        pruned.nodes.removeAll { $0.id == victim }
+        pruned.links.removeAll { $0.source == victim || $0.target == victim }
+        service.graphResult = .success(makePayload(nodes: pruned.nodes, links: pruned.links))
+        await model.refreshInPlace(source: "live-refresh")
+
+        let bounds = model.contentBounds
+        let required = min(
+            (canvas.width - 2 * GraphViewport.fitPadding) / bounds.width,
+            (canvas.height - 2 * GraphViewport.fitPadding) / bounds.height
+        )
+        #expect(
+            required < GraphViewport.minimumScale,
+            "fixture must overfill past the floor (required \(String(format: "%.4f", required)))"
+        )
+
+        try await TraceTestSupport.withIsolatedTrace {
+            _ = model.fitToView() // the user presses ⌘0
+
+            // Best-effort geometry: floor scale, content center at the canvas
+            // center — ⌘0 always re-centers, never a silent no-op.
+            #expect(model.viewport.scale == GraphViewport.minimumScale)
+            let drawnCenter = model.viewport.toView(CGPoint(x: bounds.midX, y: bounds.midY))
+            #expect(abs(drawnCenter.x - canvas.width / 2) < 1e-6)
+            #expect(abs(drawnCenter.y - canvas.height / 2) < 1e-6)
+            // Diagnosable: the clamp is on the record.
+            let floorLine = TraceTestSupport.lines().last { $0.contains("ev=fit_floor") }
+            #expect(floorLine != nil, "the floor clamp must be traced, log: \(TraceTestSupport.lines())")
+        }
+    }
 }

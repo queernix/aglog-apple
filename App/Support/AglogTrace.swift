@@ -52,6 +52,13 @@ import CoreGraphics
 ///                         control, menu, fit, recenter, …) — the sibling-path
 ///                         detector: an unexpected mutator between drag events
 ///                         shows up with its own src
+/// - `fit_floor`         — a ⌘0 whose REQUIRED fit scale fell below the
+///                         viewport's minimum (`req=` vs `floor=`): the fit
+///                         delivered the best-effort viewport (floor scale,
+///                         content centered — carried in the line) instead of
+///                         showing the whole graph, and the line says so —
+///                         the non-silent fit floor ("⌘0 does nothing" is
+///                         on the record, never a silent clamp)
 /// - `grouping_epoch`     — one per grouping-mode / k / distribution change
 ///                        (M2.6; M2.11 adds the distribution fields): mode,
 ///                         effective k, `dist=` the applied distribution
@@ -267,6 +274,11 @@ enum AglogTrace {
     static func num(_ v: CGFloat) -> String {
         v.isFinite ? String(format: "%.1f", Double(v)) : String(describing: v)
     }
+    /// 4-decimal variant for scale-level values (the fit floor's `req=`
+    /// field: `num` would print a 0.046 required scale as "0.0").
+    static func num4(_ v: CGFloat) -> String {
+        v.isFinite ? String(format: "%.4f", Double(v)) : String(describing: v)
+    }
     #else
     static func event(_ name: String, _ fields: String...) {}
     static func event(_ name: String, fields: [String]) {}
@@ -276,5 +288,6 @@ enum AglogTrace {
     static func rect(_ r: CGRect) -> String { "" }
     static func vp(_ v: GraphViewport) -> String { "" }
     static func num(_ v: CGFloat) -> String { "" }
+    static func num4(_ v: CGFloat) -> String { "" }
     #endif
 }
