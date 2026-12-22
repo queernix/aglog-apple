@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import CoreGraphics
+import CommonCrypto
 @testable import Aglog
 
 /// P1 engine-core quality gates for the layout redesign (spec 2026-12-22,
@@ -378,6 +379,93 @@ struct AtlasLayoutGateTests {
         // synthetic1k flake discipline).
         #expect(seconds < 3.0, "perf budget: \(seconds)s at \(ids.count) nodes")
         #endif
+    }
+
+    // MARK: RED-gate 6 — golden fingerprint (Barnes-Hut traversal/summation pin)
+    //
+    // Every gate above is COMPARATIVE (Atlas vs FR) or self-relative — none
+    // pins the engine's own numeric identity. The Barnes-Hut traversal order,
+    // the force accumulation order, the de-coincide pass and the FA2 speed
+    // arithmetic could all be silently reordered (an unordered iterate here,
+    // a swapped accumulation there) with every gate staying green while the
+    // engine ships a different picture. This gate pins the exact SHA-256 of
+    // the FULL output state (canvas positions + working positions +
+    // iterationsRun + converged) on the density fixture — across two runs
+    // AND across input order/direction. Mutation-verified: reordering the
+    // quadrant traversal or a force accumulation flips the digest while the
+    // comparative gates stay green (the `zeroThetaMatchesBruteForce` and
+    // byte-identical BH gates cannot see a DETERMINISTIC reorder).
+    //
+    // The golden is bit-level and therefore platform/arch-specific by
+    // construction (Double bitPatterns). Regenerate it only for a DELIBERATE
+    // arithmetic change, and say why in the commit — never to silence it.
+    @Test func goldenFingerprintIsPinned() {
+        // Golden SHA-256 of the engine's full output state on the density
+        // fixture (regenerated at P1 polish: comment corrections + the
+        // honest cool-down iteration count — which this fixture does not
+        // exercise; the cool-down runs its full 25 passes here).
+        let golden = "09c07429e9d8fec3bd5fcadbb45aaeeee01ef32fce897313b83abcdb57f877a0"
+        let first = AtlasLayout().compute(ids: GateFixture.ids, edges: GateFixture.edges)
+        let second = AtlasLayout().compute(ids: GateFixture.ids, edges: GateFixture.edges)
+        // Server order is unspecified: the digest must survive it.
+        let shuffled = AtlasLayout().compute(
+            ids: GateFixture.ids.reversed(),
+            edges: GateFixture.edges.reversed().map { LayoutEdge(source: $0.target, target: $0.source, kind: $0.kind) })
+        #expect(
+            Self.stateDigest(first) == golden,
+            "engine state digest drifted from the golden pin: \(Self.stateDigest(first))"
+        )
+        #expect(Self.stateDigest(first) == Self.stateDigest(second), "two runs differ")
+        #expect(Self.stateDigest(first) == Self.stateDigest(shuffled), "input order changed the digest")
+    }
+
+    /// Canonical byte serialization of the engine's full output state →
+    /// SHA-256 hex. Id-sorted, little-endian bit patterns — identical
+    /// serialization rule as `resultFingerprint`, but hashed to ONE pinned
+    /// digest instead of compared pairwise (a reorder anywhere in the
+    /// engine flips it).
+    private static func stateDigest(_ result: AtlasResult) -> String {
+        var bytes: [UInt8] = []
+        func appendPositions(_ positions: [String: CGPoint]) {
+            for (id, point) in positions.sorted(by: { $0.key < $1.key }) {
+                bytes.append(contentsOf: Array(id.utf8))
+                bytes.append(contentsOf: withUnsafeBytes(of: point.x.bitPattern.littleEndian) { Array($0) })
+                bytes.append(contentsOf: withUnsafeBytes(of: point.y.bitPattern.littleEndian) { Array($0) })
+            }
+        }
+        appendPositions(result.positions)
+        appendPositions(result.workingPositions)
+        bytes.append(contentsOf: withUnsafeBytes(of: UInt64(result.iterationsRun).littleEndian) { Array($0) })
+        bytes.append(result.converged ? 1 : 0)
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        _ = bytes.withUnsafeBufferPointer { buffer in
+            CC_SHA256(buffer.baseAddress, CC_LONG(buffer.count), &digest)
+        }
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: RED-gate 7 — crossings self-regression bound (atlas vs its own golden)
+    //
+    // `crossingsAtMostFRBaseline` compares against the FR engine (2385 on
+    // this fixture) — a catastrophic-cripple detector only: atlas could
+    // degrade from its measured 295 to ~2000 crossings and that gate would
+    // stay green. This bound pins the engine against ITS OWN golden (295
+    // proper segment intersections on the density fixture at P1): any drift
+    // past 2× — an arithmetic regression, a traversal/summation reorder
+    // that costs quality, a loosened stop rule — fails HERE long before
+    // the FR comparison ever notices.
+    @Test func crossingsStayWithinTwiceTheGoldenBound() {
+        let goldenCrossings = 295
+        let atlas = AtlasLayout().compute(ids: GateFixture.ids, edges: GateFixture.edges)
+        let ids = GateFixture.ids.sorted()
+        let canonical = AtlasMetrics.canonicalEdges(ids: ids, edges: GateFixture.edges.map { ($0.source, $0.target) })
+        let atlasCrossings = AtlasMetrics.segmentCrossings(
+            points: AtlasMetrics.points(atlas.positions, ids: ids), edges: canonical)
+        print("[gate] crossings self-bound: atlas=\(atlasCrossings) golden=\(goldenCrossings) bound=\(2 * goldenCrossings)")
+        #expect(
+            atlasCrossings <= 2 * goldenCrossings,
+            "atlas crossings \(atlasCrossings) drifted past 2× its own golden (\(goldenCrossings)) — a quality regression the FR comparison cannot see"
+        )
     }
 
     // MARK: Behavior gates — parameter toggles do what they claim

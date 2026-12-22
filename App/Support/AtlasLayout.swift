@@ -122,16 +122,22 @@ public struct AtlasResult: Sendable {
 ///    attraction Fa = d (LinLog: log(1+d)) per edge, × w^δ;
 ///    repulsion Fr = kr·(deg1+1)(deg2+1)/d via the Barnes–Hut quadtree
 ///    (θ = 1.2, fixed quadrant order — the 1/d falloff is what keeps dense
-///    patches dense); gravity Fg = kg·(deg+1) toward the running centroid
-///    (strong mode: ×d).
+///    patches dense); gravity Fg = kg·(deg+1) toward the RUNNING centroid
+///    (strong mode: ×d) — a deliberate deviation from Gephi's reference,
+///    which pulls toward the fixed layout origin: centering on the running
+///    centroid keeps a drifting or partially-seeded working frame
+///    self-centered (and the P2 anchored refinement inherits that frame
+///    coherently).
 /// 3. **Adaptive speeds** (FA2 Eqs 8–14 with Gephi's reference dynamics):
 ///    per-node swinging damping, global speed s(G) = τ·tra/swg with the
 ///    ±50%/step rise cap, per-network jitter-tolerance auto-scaling, and
-///    Gephi's speed-efficiency protection. NOTE (spec deviation, deliberate):
-///    the local speed denominator follows the FA2 paper's √ and Gephi /
-///    graph-tool / fa2's `1 + √(s·swg)` form — the redesign spec's literal
-///    `1 + s·swg` is a mis-transcription of Eq 9; the three reference
-///    implementations agree with each other and with the paper's radical.
+///    Gephi's speed-efficiency protection. NOTE (deviation, deliberate):
+///    the paper's Eq 9 is the literal `s(n) = ks·s(G)/(1 + s(G)·swg(n))` —
+///    no radical and no mass factor (mass enters only through the global
+///    aggregates of Eqs 11–13). This engine follows Gephi's reference
+///    implementation form `1 + √(s·swg)` (graph-tool and the graphology
+///    fa2 port agree) — the gentler damping of the two; an earlier note
+///    here wrongly attributed the radical to the paper itself.
 /// 4. **Stop** (the paper's engine never stops — the rule is ours):
 ///    exact equilibrium (swg(G) = 0), OR sustained convergence — mean
 ///    displacement below 1e-3·R for 10 consecutive iterations, OR sustained
@@ -282,15 +288,18 @@ public struct AtlasLayout: Sendable, LayoutEngine {
         let classCount = Set(classOf).count
         let singleTree = classCount <= 1 || crossScale == 1
 
-        // 2. Initial positions (working space), scaled to the model's spring
-        //    equilibrium d* = √(kr·m·m). PivotMDS output can be arbitrarily
-        //    clumped (nodes with identical distance profiles pile up — the
-        //    density fixture embeds most of the graph within a few units),
-        //    which makes repulsion dominate globally: the layout then
-        //    explodes at the displacement cap while the FA2 speed system
-        //    "heats" on the smooth expansion and never quiesces. Placing the
-        //    dense-region quantile of pairwise PMDS distances AT the spring
-        //    scale keeps repulsion and attraction comparable from iteration 0.
+        // 2. Initial positions (working space). The PivotMDS embedding is
+        //    centered, then scaled to HALF the gravity–repulsion equilibrium
+        //    radius R* = Σm/(kr·kg) (0.5·R*, see below) — NOT the spring
+        //    scale. PivotMDS output can be arbitrarily clumped (nodes with
+        //    identical distance profiles pile up — the density fixture
+        //    embeds most of the graph within a few units), which makes
+        //    repulsion dominate globally: the layout then explodes at the
+        //    displacement cap while the FA2 speed system "heats" on the
+        //    smooth expansion and never quiesces. Starting AT the global
+        //    force-balance scale keeps repulsion and attraction comparable
+        //    from iteration 0. (`springScale` below is only the de-coincide
+        //    spread radius and the edge-endpoint mass balance.)
         let sortedMass = mass.sorted()
         let medianMass = sortedMass[sortedMass.count / 2]
         // Spring scale from the EDGE-ENDPOINT mass (hub-influenced — the
@@ -484,7 +493,11 @@ public struct AtlasLayout: Sendable, LayoutEngine {
             // is the repulsion coefficient × the gravity setting
             // (ForceFactory linRepulsion.apply(Node, double g)), i.e.
             // Fg = kr·kg·(deg+1) — normal mode constant-magnitude toward the
-            // center, strong mode ∝ distance (FA2 Eqs 4–5).
+            // center, strong mode ∝ distance (FA2 Eqs 4–5). DEVIATION
+            // (deliberate): the reference pulls toward the fixed layout
+            // origin; this engine pulls toward the RUNNING centroid, so a
+            // partially-seeded or drifting working frame stays self-centered
+            // (anchored refinement relies on exactly that).
             if params.gravityScale > 0 {
                 let gravityCoefficient = params.gravityScale * params.repulsionScale
                 for i in 0..<n {
@@ -605,7 +618,9 @@ public struct AtlasLayout: Sendable, LayoutEngine {
         //     equilibrium; the total cool-down displacement is bounded by
         //     speed₀·‖F‖/(1−0.6), so it only ever moves the layout locally.
         var cooldownSpeed = max(speed, 1e-6)
+        var cooldownIterationsRun = 0
         for _ in 0..<Constant.cooldownIterations {
+            cooldownIterationsRun += 1
             let forces = computeForces(x: x, y: y)
             var totalDisplacement = 0.0
             for i in 0..<n {
@@ -621,7 +636,7 @@ public struct AtlasLayout: Sendable, LayoutEngine {
                 break
             }
         }
-        iterationsRun += Constant.cooldownIterations
+        iterationsRun += cooldownIterationsRun // actual passes run (the early break counts honestly)
 
         // 4. Normalize into the aspect-adjusted rect inside the shared
         //    [40, 960]² canvas (fit — no distortion).
