@@ -215,7 +215,9 @@ struct GraphAggregation: Hashable, Sendable {
                     label: label(key: key, mode: state.mode, memberIDs: sorted, nodesByID: nodesByID),
                     memberIDs: sorted,
                     dominantType: state.mode == .kind
-                        ? (NodeType(rawValue: key) ?? .concept)
+                        // Kind keys are `node.type.rawValue` (step 1), so the
+                        // decode always succeeds.
+                        ? NodeType(rawValue: key)!
                         : (state.mode == .semantic
                             ? dominantMemberType(sorted, nodesByID: nodesByID)
                             : .activity)
@@ -295,7 +297,9 @@ struct GraphAggregation: Hashable, Sendable {
         case .project:
             title = nodesByID[key]?.label ?? "Project \(shortID(key))"
         case .kind:
-            title = (NodeType(rawValue: key) ?? .concept).groupTitle
+            // Kind keys are `node.type.rawValue` (step 1), so the decode
+            // always succeeds.
+            title = NodeType(rawValue: key)!.groupTitle
         case .semantic:
             title = "semantic cluster \(key)"
         case .none:

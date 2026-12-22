@@ -368,6 +368,11 @@ public struct AglogDocument: Decodable, Hashable, Sendable {
     private let _about: [String]?
     private let _supersedes: String?
     private let _label: String?
+    // Migration 007 renamed `Artifact.path` → `locator` (spec §3.2: required
+    // string; `ArtifactID = sha256(locator)[:16]`). Decode-if-present: pre-007
+    // artifacts carry the legacy `path`, and Repository docs keep `path` —
+    // the field is absent on those documents and must not fail decoding.
+    private let _locator: String?
     private let _path: String?
     private let _name: String?
     private let _description: String?
@@ -417,6 +422,9 @@ public struct AglogDocument: Decodable, Hashable, Sendable {
     public var about: [String]? { _about }
     public var supersedes: String? { _supersedes }
     public var label: String? { _label }
+    /// Artifact identity post-migration-007 (spec §3.2) — required on
+    /// Artifact docs, absent on pre-007 artifacts and Repository `path` docs.
+    public var locator: String? { _locator }
     public var path: String? { _path }
     public var name: String? { _name }
     public var description: String? { _description }
@@ -469,6 +477,7 @@ public struct AglogDocument: Decodable, Hashable, Sendable {
         case _about = "about"
         case _supersedes = "supersedes"
         case _label = "label"
+        case _locator = "locator"
         case _path = "path"
         case _name = "name"
         case _description = "description"

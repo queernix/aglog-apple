@@ -341,7 +341,10 @@ private struct DocumentPresentationBuilder {
     private func artifactSections() -> [DocumentPresentation.Section] {
         var sections: [DocumentPresentation.Section] = []
         var facts: [DocumentPresentation.Fact] = []
-        if let path = nonEmpty(document.path) {
+        // Migration 007 renamed `Artifact.path` → `locator` (spec §3.2), so
+        // the Path fact renders the locator first — the legacy `path` is the
+        // pre-007 fallback. Repository docs keep `path` (unchanged below).
+        if let path = nonEmpty(document.locator) ?? nonEmpty(document.path) {
             facts.append(.init(key: "path", title: "Path", value: path, style: .monospaced))
         }
         if let commit = nonEmpty(document.commit) {
@@ -804,7 +807,7 @@ private struct DocumentPresentationBuilder {
         case .actor: candidates = [document.name, document.label, index.label(for: document.id)]
         case .project: candidates = [document.name, document.label, index.label(for: document.id)]
         case .repository: candidates = [document.name, document.label, index.label(for: document.id)]
-        case .artifact: candidates = [document.label, document.name, index.label(for: document.id), document.path]
+        case .artifact: candidates = [document.label, document.name, index.label(for: document.id), document.locator, document.path]
         case .session: candidates = [document.summary, document.label, index.label(for: document.id)]
         case .provider: candidates = [document.name, document.label, index.label(for: document.id)]
         case .model: candidates = [document.name, document.label, index.label(for: document.id)]

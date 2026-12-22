@@ -83,7 +83,10 @@ enum ResearchTelemetry {
         case "Artifact":
             [
                 scalar("commit", "Commit", doc.commit),
-                scalar("path", "Path", doc.path),
+                // FR-21 names `locator` (migration 007 renamed Artifact.path);
+                // the Path field renders the locator first, legacy `path`
+                // second — the field never disappears for either doc age.
+                scalar("path", "Path", doc.locator ?? doc.path),
                 reference("repository", "Repository", doc.repository),
             ].compactMap { $0 }
         default:
