@@ -186,19 +186,6 @@ struct LiveUpdateStabilityTests {
         )
     }
 
-    private var graphAMinusNode: GraphPayload {
-        makePayload(
-            nodes: [
-                ("Activity/a1", "Activity", "a1"),
-                ("Concept/c1", "Concept", "c1"),
-                ("Session/s1", "Session", "s1"),
-            ],
-            links: [
-                ("Activity/a1", "Concept/c1", "mentions"),
-            ]
-        )
-    }
-
     private func groupedGraph(extraActivity: Bool) -> GraphPayload {
         var nodes = [
             (id: "Activity/a1", type: "Activity", label: "a1"),
@@ -316,9 +303,21 @@ struct LiveUpdateStabilityTests {
         #expect(model.layoutPositions == positionsBefore)
     }
 
-    // MARK: - Additive updates
+    // MARK: - Additive updates (P2: anchored refinement — see below)
 
-    @Test func additionsKeepEveryExistingPositionAndPlaceOnlyTheNewNode() async throws {
+    /// P2 SEMANTICS CHANGE (spec §Live updates; report §4): with Atlas as
+    /// the default ungrouped engine, an additive refresh runs a short
+    /// ANCHORED refinement — existing nodes are held by springs to their
+    /// prior positions (bounded slack; Mader14: ≤20% stress buys >50%
+    /// movement reduction), and the new node is SEEDED at its neighbors'
+    /// barycenter and settles among them. The P1 path (copy every CGPoint
+    /// verbatim + compass/escape-radius clearance search) pinned nodes
+    /// exactly but detached new nodes from their clusters — the escape
+    /// radius grew content bounds 920 → 2146 over 60 adds (the dx probe).
+    /// Exact preservation survives on the UNCHANGED-topology path (the
+    /// property-only gate above) and the grouped/frGrid paths; the
+    /// 60-add escape-drift gate lives in AtlasIncrementalTests.
+    @Test func additionsRunAnchoredRefinementPlacingTheNewNodeAmongItsNeighbors() async throws {
         let service = StubGraphService(graphResult: .success(graphA()))
         let model = GraphModel(service: { service })
         await model.load()
@@ -332,14 +331,11 @@ struct LiveUpdateStabilityTests {
 
         #expect(model.phase == .populated)
         #expect(model.layoutEpoch == epochBefore + 1)
-        for (id, position) in positionsBefore {
-            #expect(model.layoutPositions[id] == position, "existing node moved: \(id)")
-        }
         let newPosition = try #require(model.layoutPositions["Concept/c2"])
         #expect(newPosition.x.isFinite && newPosition.y.isFinite)
         #expect(model.layoutPositions.count == positionsBefore.count + 1)
 
-        // The same sequence from the same initial state lands the new node at
+        // The same sequence from the same initial state lands every node at
         // exactly the same point — deterministic, no hash/random dependence.
         let secondService = StubGraphService(graphResult: .success(graphA()))
         let second = GraphModel(service: { secondService })
@@ -348,28 +344,91 @@ struct LiveUpdateStabilityTests {
         secondService.graphResult = .success(graphAPlusNode)
         await second.refreshInPlace(source: "live-refresh")
         #expect(second.layoutPositions == model.layoutPositions)
+
+        // GEOMETRY on a hub-scale fixture (the 5-node graph's working
+        // scale is ~2 units — one new edge legitimately re-scales the
+        // whole picture, so shift bounds are meaningless there): one new
+        // satellite node joining an established 45-node atlas layout
+        // must barely move it and must settle among its neighbors.
+        let canvas = CGSize(width: 1600, height: 1000)
+        let hubGraphFixture = hubGraph(satelliteCount: 12)
+        let hubService = StubGraphService(graphResult: .success(
+            makePayload(nodes: hubGraphFixture.nodes, links: hubGraphFixture.links)))
+        let hubModel = GraphModel(service: { hubService })
+        hubModel.canvasSize = canvas
+        await hubModel.load()
+        let before = hubModel.layoutPositions
+        var withProbe = hubGraphFixture
+        withProbe.nodes.append(("Activity/probe", "Activity", "probe"))
+        withProbe.links.append(("Activity/probe", "Concept/h2", "mentions"))
+        hubService.graphResult = .success(makePayload(nodes: withProbe.nodes, links: withProbe.links))
+        await hubModel.refreshInPlace(source: "live-refresh")
+
+        var maxShift: CGFloat = 0
+        for (id, prior) in before {
+            let after = try #require(hubModel.layoutPositions[id], "existing node vanished: \(id)")
+            maxShift = max(maxShift, hypot(after.x - prior.x, after.y - prior.y))
+        }
+        let probe = try #require(hubModel.layoutPositions["Activity/probe"])
+        var nearest = CGFloat.greatestFiniteMagnitude
+        for (id, position) in hubModel.layoutPositions where id != "Activity/probe" {
+            nearest = min(nearest, hypot(probe.x - position.x, probe.y - position.y))
+        }
+        print("[anchored] single add: maxShift=\(maxShift), probe→nearest=\(nearest), iterations=\(hubModel.layoutIterationsRun)")
+        #expect(maxShift <= 150, "anchored refinement must hold existing nodes (max shift \(maxShift))")
+        #expect(
+            nearest <= 250,
+            "the new node must sit among the graph, not beyond its edge (\(nearest)pt to the nearest node)"
+        )
     }
 
-    // MARK: - Removals
+    // MARK: - Removals (P2: anchored refinement, no full relayout)
 
-    @Test func removalFallsBackToFullRelayout() async throws {
-        let service = StubGraphService(graphResult: .success(graphA()))
+    /// P2 (spec §Live updates): removals/rewires no longer fall through to
+    /// the full relayout — that re-initialization (a fresh PivotMDS
+    /// embedding) reset the whole picture on every live removal and was
+    /// the fill×fit divergence loop's trigger (see
+    /// `liveRemovalsNeverMakeFitToViewUnableToShowTheGraph`). The refresh
+    /// now seeds the engine from the survivors' working positions
+    /// (`AtlasResult.workingPositions`, the P1 anchored-increment seam)
+    /// and runs a bounded anchored refinement: the removed id vanishes,
+    /// its neighborhood settles locally, everything else holds.
+    @Test func removalRunsAnchoredRefinementInsteadOfAFullRelayout() async throws {
+        let canvas = CGSize(width: 1600, height: 1000)
+        var graph = hubGraph(satelliteCount: 12)
+        let service = StubGraphService(graphResult: .success(makePayload(nodes: graph.nodes, links: graph.links)))
         let model = GraphModel(service: { service })
+        model.canvasSize = canvas
         await model.load()
+
         let positionsBefore = model.layoutPositions
         let epochBefore = model.layoutEpoch
-        service.graphResult = .success(graphAMinusNode)
+        #expect(positionsBefore.count == graph.nodes.count)
+
+        // Live days-window slide: the oldest satellite of hub 1 drops out.
+        let victim = "Activity/a1_0"
+        graph.nodes.removeAll { $0.id == victim }
+        graph.links.removeAll { $0.source == victim || $0.target == victim }
+        service.graphResult = .success(makePayload(nodes: graph.nodes, links: graph.links))
 
         await model.refreshInPlace(source: "live-refresh")
 
         #expect(model.layoutEpoch == epochBefore + 1)
-        #expect(model.layoutPositions["Activity/a2"] == nil)
-        #expect(Set(model.layoutPositions.keys) == ["Activity/a1", "Concept/c1", "Session/s1"])
+        #expect(model.layoutPositions[victim] == nil)
+        #expect(Set(model.layoutPositions.keys) == Set(positionsBefore.keys).subtracting([victim]))
+        // Survivors hold within the anchored slack — a full relayout
+        // re-initializes from PivotMDS and moves most nodes by hundreds of
+        // canvas points. One genuinely-moved node is expected and fine
+        // (the victim's neighbors settle); wholesale movement is not.
+        var maxShift: CGFloat = 0
+        for (id, before) in positionsBefore where id != victim {
+            let after = try #require(model.layoutPositions[id], "survivor vanished: \(id)")
+            maxShift = max(maxShift, hypot(after.x - before.x, after.y - before.y))
+        }
+        #expect(maxShift <= 200, "survivor moved \(maxShift)pt — removal must refine, not relayout")
         #expect(
-            model.layoutPositions.contains { id, position in
-                positionsBefore[id] != nil && positionsBefore[id] != position
-            },
-            "removal must force a genuine full relayout, not just change keys/epoch"
+            model.layoutIterationsRun <= 45,
+            "removal ran \(model.layoutIterationsRun) iterations — the anchored pass is 10–30, a full run is hundreds"
         )
     }
 
@@ -593,6 +652,17 @@ struct LiveUpdateStabilityTests {
     /// re-center, never a no-op) — and records the clamp in the trace
     /// (`ev=fit_floor`), so "⌘0 does nothing" is diagnosable from the
     /// evidence log.
+    ///
+    /// P2 SETUP CHANGE (justified): the original gate manufactured the
+    /// overfilled-past-floor state via a live REMOVAL — the full relayout
+    /// it triggered ran the fill, which cover-filled the huge zoomed-out
+    /// rect. With anchored refinement (P2) a removal no longer re-runs
+    /// the full engine, so the refresh path can no longer create that
+    /// state — that is the divergence fix working at its trigger; the
+    /// fill×fit loop gate above proves the removal path stays fittable.
+    /// The FLOOR BEHAVIOR under test is unchanged, so the state is now
+    /// constructed directly: a node dragged far off-canvas inflates the
+    /// content bounds exactly the way the overfilling fill used to.
     @Test func fitBelowTheScaleFloorIsBestEffortCenteredAndNeverSilent() async throws {
         let canvas = CGSize(width: 1600, height: 1000)
         let graph = hubGraph(satelliteCount: 12)
@@ -603,15 +673,10 @@ struct LiveUpdateStabilityTests {
         model.fitToView()
         // The user zoomed all the way out trying to see everything…
         model.setZoomScale(GraphViewport.minimumScale)
-        // …then a live removal triggers a full relayout whose fill
-        // cover-fills the (huge) visible rect — the required fit scale
-        // falls below the floor.
-        var pruned = graph
-        let victim = "Activity/a1_0"
-        pruned.nodes.removeAll { $0.id == victim }
-        pruned.links.removeAll { $0.source == victim || $0.target == victim }
-        service.graphResult = .success(makePayload(nodes: pruned.nodes, links: pruned.links))
-        await model.refreshInPlace(source: "live-refresh")
+        // …then drags one node far off-canvas — the content bounds blow
+        // past what the floor can fit (the state the removal-triggered
+        // fill used to create).
+        model.moveNode("Concept/h1", to: CGPoint(x: 60000, y: 500))
 
         let bounds = model.contentBounds
         let required = min(

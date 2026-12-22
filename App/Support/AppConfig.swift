@@ -64,6 +64,7 @@ final class AppConfig {
         static let defaultDays = "graph.defaultDays"
         static let semanticK = "graph.semanticK"
         static let distributionMethod = "graph.distributionMethod"
+        static let layoutEngine = "graph.layoutEngine"
         static let updateInterval = "updates.interval"
     }
 
@@ -103,6 +104,19 @@ final class AppConfig {
     /// (forward-compat with future methods).
     var distributionMethod: DistributionMethod {
         didSet { defaults.set(distributionMethod.rawValue, forKey: Key.distributionMethod) }
+    }
+
+    /// UNGROUPED layout engine id (P2 of the layout redesign): "atlas"
+    /// (the default — deterministic ForceAtlas2 model with anchored
+    /// incremental updates) / "frGrid" (the legacy FR engine). Persisted
+    /// so the choice survives relaunches; unknown stored values coerce
+    /// to the default through `LayoutEngineSelection.coerce` (the
+    /// forward-compat pattern of DistributionMethod/UpdateInterval — a
+    /// future engine id stored by a newer build degrades to the default
+    /// here, never to a crash). The P4 menu surface writes this; P2
+    /// wires GraphModel's engine seam to it.
+    var layoutEngine: String {
+        didSet { defaults.set(layoutEngine, forKey: Key.layoutEngine) }
     }
 
     /// Live-update interval (M2.12, plan Step 2f — USER-DIRECTED:
@@ -206,6 +220,7 @@ final class AppConfig {
         self.distributionMethod = DistributionMethod(
             rawValue: defaults.string(forKey: Key.distributionMethod) ?? ""
         ) ?? .defaultMethod
+        self.layoutEngine = LayoutEngineSelection.coerce(defaults.string(forKey: Key.layoutEngine))
         self.updateInterval = UpdateInterval.coerce(defaults.string(forKey: Key.updateInterval))
         self._token = KeychainStore.read(service: keychainService, account: Self.tokenAccount) ?? ""
     }

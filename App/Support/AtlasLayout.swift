@@ -98,10 +98,42 @@ public struct AtlasParameters: Codable, Hashable, Sendable, LayoutParameters {
     public static let `default` = AtlasParameters()
 }
 
+/// The working→canvas affine map an Atlas run fitted (`AtlasResult
+/// .normalization`). P2's anchored refinement consumes it: an incremental
+/// update maps its refined working positions through the PREVIOUS run's
+/// map, so the picture stays in the frame the user is looking at instead
+/// of re-fitting (canvas positions are continuous across the update).
+public struct AtlasNormalization: Hashable, Sendable {
+    public let scale: Double
+    public let offsetX: Double
+    public let offsetY: Double
+
+    public init(scale: Double, offsetX: Double, offsetY: Double) {
+        self.scale = scale
+        self.offsetX = offsetX
+        self.offsetY = offsetY
+    }
+
+    /// Working → canvas.
+    public func apply(x: Double, y: Double) -> CGPoint {
+        CGPoint(x: x * scale + offsetX, y: y * scale + offsetY)
+    }
+
+    /// Canvas → working (the inverse).
+    public func inverse(_ point: CGPoint) -> (x: Double, y: Double) {
+        ((point.x - offsetX) / scale, (point.y - offsetY) / scale)
+    }
+
+    /// The degenerate one-node map: working origin → canvas center.
+    public static let centered = AtlasNormalization(scale: 1, offsetX: 500, offsetY: 500)
+}
+
 /// The engine result: canvas-normalized positions (the `LayoutEngine`
 /// contract) plus the pre-normalization working positions — the P2
 /// anchored-increment seam (refinement passes seed from `workingPositions`,
-/// which are working-scale coordinates by contract).
+/// which are working-scale coordinates by contract) and the fitted
+/// working→canvas map (refinement passes render through the PREVIOUS
+/// run's `normalization` so the canvas frame persists).
 public struct AtlasResult: Sendable {
     public let positions: [String: CGPoint]
     public let workingPositions: [String: CGPoint]
@@ -109,6 +141,8 @@ public struct AtlasResult: Sendable {
     public let converged: Bool
     /// swg(G)/tra(G) at the final iteration (FA2 Eqs 11–13).
     public let finalSwingRatio: Double
+    /// The working→canvas map `positions` were fitted through.
+    public let normalization: AtlasNormalization
 }
 
 /// **Atlas** — the deterministic ForceAtlas2-model engine (redesign spec
@@ -213,13 +247,13 @@ public struct AtlasLayout: Sendable, LayoutEngine {
         if n == 0 {
             return AtlasResult(
                 positions: [:], workingPositions: [:], iterationsRun: 0, converged: true,
-                finalSwingRatio: 0)
+                finalSwingRatio: 0, normalization: .centered)
         }
         if n == 1 {
             let center = CGPoint(x: Constant.outputSide / 2, y: Constant.outputSide / 2)
             return AtlasResult(
                 positions: [sortedIDs[0]: center], workingPositions: [sortedIDs[0]: .zero],
-                iterationsRun: 0, converged: true, finalSwingRatio: 0)
+                iterationsRun: 0, converged: true, finalSwingRatio: 0, normalization: .centered)
         }
 
         var indexOf: [String: Int] = [:]
@@ -671,7 +705,8 @@ public struct AtlasLayout: Sendable, LayoutEngine {
             workingPositions: working,
             iterationsRun: iterationsRun,
             converged: converged,
-            finalSwingRatio: finalSwingRatio)
+            finalSwingRatio: finalSwingRatio,
+            normalization: AtlasNormalization(scale: scale, offsetX: offsetX, offsetY: offsetY))
     }
 
     /// Spread exact-duplicate positions on a small circle (radius = 10% of

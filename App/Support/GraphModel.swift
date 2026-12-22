@@ -77,13 +77,24 @@ final class GraphModel {
         case failed(String)
     }
 
-    /// The layout input a fetch or grouping change may reuse. `.automatic`
-    /// skips an unchanged topology and preserves positions for additive
-    /// updates; `.recompute` is reserved for an explicit layout-parameter
-    /// change (the distribution method) that must re-run the same topology.
+    /// The layout input a fetch or grouping change may reuse.
+    /// `.automatic` skips an unchanged topology and preserves positions
+    /// for additive updates; `.recompute` is reserved for an explicit
+    /// layout-parameter change (the distribution method, the engine
+    /// selection) that must re-run the same topology.
+    ///
+    /// P2 adds the two fetch-context strategies: `.anchored` (the
+    /// live-refresh path) prefers an ANCHORED refinement over the full
+    /// engine for any ungrouped atlas topology change, and `.full` (the
+    /// non-fill fetch paths: initial load, ⌘R, project/time-window
+    /// changes) always re-runs the engine — safe for the mental map
+    /// because both engines are deterministic (an unchanged topology
+    /// yields byte-identical positions).
     private enum LayoutStrategy {
         case automatic
         case recompute
+        case anchored
+        case full
     }
 
     private enum LayoutUpdate: Equatable {
@@ -167,6 +178,30 @@ final class GraphModel {
     private(set) var layoutEpoch = 0
     /// Canonical input of the layout currently in `layoutPositions`.
     private var layoutTopology: LayoutTopology?
+
+    // MARK: - Engine selection + anchored-increment state (P2)
+    //
+    // The UNGROUPED layout engine (grouped layouts stay on the
+    // ForceLayout + distribution-arrangement pipeline — P3 does hull
+    // overlays): "atlas" (default) or "frGrid", persisted through
+    // AppConfig's coercion discipline (unknown → default; the P4 menu
+    // writes this seam). The atlas working state below is what makes the
+    // ANCHORED incremental updates possible: the engine's pre-normalization
+    // positions and its working→canvas fit survive between refreshes, so
+    // a live update can refine in place instead of re-running the engine.
+
+    /// The active ungrouped engine id (coerced; `LayoutEngineSelection`).
+    private(set) var layoutEngineID: String
+    /// Persists the engine choice (wired to AppConfig by the app; tests inject).
+    private let persistLayoutEngine: ((String) -> Void)?
+    /// The last atlas run's WORKING-scale positions (the anchored-increment
+    /// contract: refinement seeds from these, never from canvas positions,
+    /// which fills/aspect maps have transformed).
+    private var layoutWorkingPositions: [String: CGPoint] = [:]
+    /// The last atlas run's working→canvas fit. An anchored refinement maps
+    /// its result through THIS map, so the canvas frame persists across
+    /// live updates (no re-fit, no fill).
+    private var layoutNormalization: AtlasNormalization?
 
     var filters = GraphFilters()
     /// FR-7 search text; matching is client-side (never re-queries).
@@ -430,6 +465,8 @@ final class GraphModel {
         persistSemanticK: ((Int) -> Void)? = nil,
         distributionMethod: DistributionMethod = .defaultMethod,
         persistDistributionMethod: ((DistributionMethod) -> Void)? = nil,
+        layoutEngineID: String = LayoutEngineSelection.defaultID,
+        persistLayoutEngine: ((String) -> Void)? = nil,
         revisionRef: @escaping () -> String? = { nil }
     ) {
         self.service = service
@@ -438,6 +475,8 @@ final class GraphModel {
         self.persistSemanticK = persistSemanticK
         self.distributionMethod = distributionMethod
         self.persistDistributionMethod = persistDistributionMethod
+        self.layoutEngineID = LayoutEngineSelection.coerce(layoutEngineID)
+        self.persistLayoutEngine = persistLayoutEngine
     }
 
     // MARK: Fetching (FR-6 re-query)
@@ -703,6 +742,27 @@ final class GraphModel {
         groupingEpoch += 1
     }
 
+    /// The UNGROUPED layout engine seam (P2 of the layout redesign; the P4
+    /// menu surface drives this — a simple setter now, no UI yet): coerces
+    /// the id (`LayoutEngineSelection` — unknown → default), persists the
+    /// COERCED value, drops the previous engine's working state (the
+    /// atlas anchors belong to the atlas run that produced them), and
+    /// re-runs the layout through the same `runLayout` path (one source
+    /// of truth). Grouped layouts ignore the engine id (the super-node
+    /// graph stays on the ForceLayout + distribution pipeline); the
+    /// re-run still applies so the epoch signal fires.
+    func setLayoutEngine(_ id: String) async {
+        let coerced = LayoutEngineSelection.coerce(id)
+        guard coerced != layoutEngineID else { return }
+        layoutEngineID = coerced
+        persistLayoutEngine?(coerced)
+        // The working state is engine-owned; a switch restarts from a full run.
+        layoutWorkingPositions = [:]
+        layoutNormalization = nil
+        guard payload != nil else { return }
+        await runLayout(generation: fetchGeneration, strategy: .recompute)
+    }
+
     /// Refit Distribution (⇧⌘F, USER-DIRECTED 2026-12-03: "an option (with
     /// shortcut) to refit the distribution to the current zoom level"):
     /// re-apply the fill transform at the CURRENT zoom and pan — the
@@ -762,6 +822,15 @@ final class GraphModel {
         layoutPositions = layoutPositions.mapValues(transform)
         dragPositions = dragPositions.mapValues(transform)
         rebuildExplodedPositions() // member rings follow their transformed anchors
+        // P2: an UNGROUPED fill (⇧⌘F refit) transforms the canvas positions
+        // WITHOUT the engine — the atlas working state no longer matches
+        // them, so the anchored refinement's continuity guarantee is void.
+        // Drop it; the next topology-changing refresh then takes the full
+        // engine path (a fresh run re-publishes a coherent frame).
+        if mode == .none {
+            layoutWorkingPositions = [:]
+            layoutNormalization = nil
+        }
         var fields: [String] = [
             "mode=\(mode.rawValue)",
             "k=\(mode == .semantic ? (semanticKParameter.map(String.init) ?? "default") : "na")",
@@ -1077,6 +1146,8 @@ final class GraphModel {
                 layoutConverged = false
                 layoutIterationsRun = 0
                 layoutTopology = nil
+                layoutWorkingPositions = [:]
+                layoutNormalization = nil
                 explodedPositions = [:]
                 explodedAnchors = [:]
                 phase = .empty
@@ -1104,8 +1175,19 @@ final class GraphModel {
             }
             guard generation == fetchGeneration else { return } // superseded during semantic refresh
             // Layout off the main actor (NFR-1: the UI stays responsive while
-            // stabilizing; ForceLayout is Sendable so this is data-race-free).
-            let layoutUpdate = await runLayout(generation: generation, strategy: .automatic)
+            // stabilizing; the engines are pure Sendable value types).
+            //
+            // P2 LIVE-UPDATE STRATEGY: refreshInPlace (the fillSource
+            // paths — live poll, history pin/unpin, reconnect resync) is
+            // the ANCHORED path: topology changes refine in place instead
+            // of re-running the engine, and removals no longer trigger
+            // the full relayout whose fill caused the fill×fit divergence
+            // loop (the fit-fix's complementary trigger fix). Every other
+            // fetch (initial load, ⌘R Refresh, banner Retry, project and
+            // time-window changes) re-runs the FULL engine — deterministic,
+            // so an unchanged topology lands byte-identical positions.
+            let strategy: LayoutStrategy = fillSource != nil ? .anchored : .full
+            let layoutUpdate = await runLayout(generation: generation, strategy: strategy)
             guard generation == fetchGeneration else { return } // superseded while layout ran
             // The in-place refresh's fill applies only to a genuinely new
             // full layout. Unchanged and additive refreshes must leave the
@@ -1122,19 +1204,23 @@ final class GraphModel {
         }
     }
 
-    /// Run (or re-run) the force layout over the CURRENT render set: all wire
+    /// Run (or re-run) the layout over the CURRENT render set: all wire
     /// nodes ungrouped (positions exist even for type-hidden ones), or the
     /// aggregated super-node graph when grouped — fewer nodes, even cleaner.
-    /// GROUPED layouts then apply the DISTRIBUTION METHOD (M2.11, plan
-    /// Step 2e): Strict Bands runs the topology-aware arrangement pass (the
-    /// grouping category contracts inward, direct satellites in a middle
-    /// band, the rest outward — plan Step 2d), Force Only keeps the raw force
-    /// output (the pre-particle-cloud behavior), and Auto computes the
-    /// crossing-pressure metric for both candidates on the ACTUAL payload
-    /// and takes the lower (a pure function of the payload — the resolved
-    /// method lands in `appliedDistributionMethod` for the trace and tests).
-    /// Ungrouped layouts are UNTOUCHED (the readability gates on the plain
-    /// force layout stand unchanged).
+    /// P2: the UNGROUPED default engine is **atlas** (full runs on the
+    /// non-fill fetch paths; ANCHORED refinement on the live-refresh path —
+    /// see the strategy dispatch inside); frGrid and every grouped layout
+    /// keep the ForceLayout pipeline below. GROUPED layouts then apply the
+    /// DISTRIBUTION METHOD (M2.11, plan Step 2e): Strict Bands runs the
+    /// topology-aware arrangement pass (the grouping category contracts
+    /// inward, direct satellites in a middle band, the rest outward — plan
+    /// Step 2d), Force Only keeps the raw force output (the
+    /// pre-particle-cloud behavior), and Auto computes the crossing-
+    /// pressure metric for both candidates on the ACTUAL payload and takes
+    /// the lower (a pure function of the payload — the resolved method
+    /// lands in `appliedDistributionMethod` for the trace and tests).
+    /// The grouped readability gates stand unchanged; the ungrouped
+    /// engine's own gates live in AtlasLayoutTests/AtlasIncrementalTests.
     @discardableResult
     private func runLayout(
         generation: Int,
@@ -1160,11 +1246,21 @@ final class GraphModel {
             ids = payload.nodes.map(\.id)
             edges = payload.links.map { ForceLayout.LayoutLink(source: $0.source, target: $0.target) }
         }
+        // UNGROUPED engine edges (Atlas): the link kinds ride the raw rel —
+        // the ForceFeature attraction filter and the engine's per-kind
+        // edge canonicalization consume them; frGrid ignores them (its
+        // adapter maps to untyped links). Built once, used by both the
+        // anchored refinement above and the full atlas run below.
+        let engineEdges: [LayoutEdge] = aggregated == nil
+            ? payload.links.map { LayoutEdge(source: $0.source, target: $0.target, kind: $0.rel.rawValue) }
+            : []
         guard !ids.isEmpty else {
             layoutPositions = [:]
             layoutConverged = false
             layoutIterationsRun = 0
             layoutTopology = nil
+            layoutWorkingPositions = [:]
+            layoutNormalization = nil
             appliedDistributionMethod = nil
             rebuildExplodedPositions()
             layoutEpoch += 1
@@ -1173,11 +1269,12 @@ final class GraphModel {
         // EXPLODE-INVARIANT SIGNATURE: the topology identity is the
         // canonical COLLAPSED aggregation, never the current explode-state
         // render set. Exploded members are laid out locally (they are not
-        // ForceLayout ids), and their edges would otherwise rewire/dangle
+        // layout ids), and their edges would otherwise rewire/dangle
         // differently on every toggle — so a refresh right after an
         // explode/collapse, or a member joining an existing group, must
         // compare `.unchanged`. The actual layout ids/edges above stay
-        // explode-state for ForceLayout and the distribution arrangement.
+        // explode-state for the layout engine and the distribution
+        // arrangement.
         let topology: LayoutTopology
         if aggregated != nil {
             var collapsedState = AggregationState(mode: aggregation.mode)
@@ -1197,18 +1294,70 @@ final class GraphModel {
         } else {
             topology = LayoutTopology(mode: .none, ids: ids, links: edges)
         }
-        if strategy == .automatic, !layoutPositions.isEmpty, let current = layoutTopology {
+        if strategy != .recompute, !layoutPositions.isEmpty, let current = layoutTopology {
             if current == topology {
                 rebuildExplodedPositions()
                 return .unchanged
             }
-            // ADDITIONS ONLY (same mode, every previous id/edge still present
-            // and no edge rewiring): keep every old CGPoint exactly and place
-            // only genuinely new ids. Any removal falls through to the full
-            // deterministic layout.
+
+            // P2 ANCHORED INCREMENTAL UPDATE (spec §Live updates; report
+            // §4): on the live-refresh path (strategy .anchored) an
+            // UNGROUPED atlas topology change — additions, removals AND
+            // rewires — refines IN PLACE instead of re-running the engine.
+            // The refinement seeds from the survivors' working positions
+            // (`AtlasResult.workingPositions`, the P1 seam) and renders
+            // through the previous run's fit, so the canvas frame the user
+            // is looking at persists: no re-initialization, no fill (the
+            // removal→full-relayout→fill chain was the fill×fit
+            // divergence loop's trigger — defused here, complementary to
+            // the landed aspect fix). New nodes seed at their neighbors'
+            // barycenter inside the engine (AtlasLayout.refine).
+            //
+            // GUARD: a wholesale topology change (a history pin to a
+            // distant revision can replace most of the graph) has no
+            // meaningful mental map to preserve — when fewer than half the
+            // ids are shared (either direction), fall through to the full
+            // engine (the literature's "full relayout is justified when
+            // the structure change is global", report §4).
+            if strategy == .anchored,
+               aggregated == nil,
+               layoutEngineID == AtlasLayout.id,
+               !layoutWorkingPositions.isEmpty,
+               let normalization = layoutNormalization {
+                let anchors = layoutWorkingPositions
+                let sharedCount = topology.ids.filter { anchors[$0] != nil }.count
+                if Double(sharedCount) >= 0.5 * Double(topology.ids.count),
+                   Double(sharedCount) >= 0.5 * Double(current.ids.count) {
+                    async let refined = AtlasLayout().refine(
+                        ids: topology.ids,
+                        edges: engineEdges,
+                        anchors: anchors,
+                        normalization: normalization)
+                    let result = await refined
+                    guard generation == fetchGeneration else { return .unchanged } // superseded while refinement ran
+                    layoutPositions = result.positions
+                    layoutWorkingPositions = result.workingPositions
+                    layoutNormalization = result.normalization
+                    layoutTopology = topology
+                    layoutConverged = result.converged
+                    layoutIterationsRun = result.iterationsRun
+                    appliedDistributionMethod = nil
+                    rebuildExplodedPositions()
+                    layoutEpoch += 1
+                    return .incremental
+                }
+            }
+
+            // ADDITIONS ONLY (the pre-P2 live-update semantics, kept for
+            // the GROUPED layouts and the frGrid engine): keep every old
+            // CGPoint exactly and place only genuinely new ids. Any
+            // removal or rewire falls through to the full deterministic
+            // layout. (The atlas ungrouped path above replaced this with
+            // anchored refinement — P2.)
             let currentIDs = Set(current.ids)
             let currentEdges = Set(current.edges)
-            if current.mode == topology.mode,
+            if strategy == .automatic || strategy == .anchored,
+               current.mode == topology.mode,
                currentIDs.isSubset(of: Set(topology.ids)),
                currentEdges.isSubset(of: Set(topology.edges)),
                current.ids.allSatisfy({ layoutPositions[$0] != nil }) {
@@ -1224,15 +1373,6 @@ final class GraphModel {
                 return .incremental
             }
         }
-        let layout = ForceLayout(
-            nodes: ids.map { ForceLayout.LayoutNode(id: $0) },
-            links: edges,
-            seed: 0
-        )
-        let classes = arrangementClasses
-        let linksForArrangement = aggregatedLinks
-        let method = distributionMethod
-        let crossingRadius = GraphViewport.baseNodeRadius
         // ASPECT-NATIVE ARRANGEMENT (the fill-view bug, user report
         // 2026-12-03): the visible rect's aspect (canvas w/h — the same at
         // every zoom) rides into the arrangement so the mapped cloud's bbox
@@ -1248,6 +1388,36 @@ final class GraphModel {
             guard let size = canvasSize, size.width > 0, size.height > 0 else { return 1 }
             return Double(size.width / size.height)
         }()
+        // P2 DEFAULT-ENGINE DISPATCH: the UNGROUPED atlas full run (the
+        // redesign's default; frGrid and every grouped layout take the
+        // legacy ForceLayout pipeline below). Structured child for the
+        // same priority-escalation reason as arrangedLayout. The run
+        // publishes the working positions + fit the anchored refinement
+        // above consumes on the next live update.
+        if aggregated == nil, layoutEngineID == AtlasLayout.id {
+            async let computed = Self.atlasFullLayout(ids: ids, edges: engineEdges, aspect: aspect)
+            let result = await computed
+            guard generation == fetchGeneration else { return .unchanged } // superseded by a newer filter change
+            layoutPositions = result.positions
+            layoutWorkingPositions = result.workingPositions
+            layoutNormalization = result.normalization
+            layoutTopology = topology
+            layoutConverged = result.converged
+            layoutIterationsRun = result.iterationsRun
+            appliedDistributionMethod = nil
+            rebuildExplodedPositions()
+            layoutEpoch += 1
+            return .full
+        }
+        let layout = ForceLayout(
+            nodes: ids.map { ForceLayout.LayoutNode(id: $0) },
+            links: edges,
+            seed: 0
+        )
+        let classes = arrangementClasses
+        let linksForArrangement = aggregatedLinks
+        let method = distributionMethod
+        let crossingRadius = GraphViewport.baseNodeRadius
         // STRUCTURED child task (async let), deliberately NOT
         // `Task.detached(...).value`: an unstructured detached task gets NO
         // priority escalation, so the UI's await (user-interactive during
@@ -1278,8 +1448,11 @@ final class GraphModel {
         return .full
     }
 
-    /// Deterministic placement for additive live updates: existing positions
-    /// are copied verbatim; each new id (sorted) anchors on the centroid of
+    /// Deterministic placement for additive live updates on the
+    /// GROUPED/frGrid paths (the pre-P2 semantics; the default ungrouped
+    /// atlas path uses anchored refinement instead — P2, spec §Live
+    /// updates): existing positions are copied verbatim; each new id
+    /// (sorted) anchors on the centroid of
     /// its already-positioned neighbors, falling back to the centroid of all
     /// positioned nodes. Preferred radii are searched in a fixed 16-point
     /// compass order and the first candidate with at least 24pt clearance wins.
@@ -1384,6 +1557,20 @@ final class GraphModel {
             positions[id] = placedPoint
         }
         return positions
+    }
+
+    /// The ungrouped atlas full run, off the main actor (nonisolated +
+    /// Sendable-only — the same discipline as `arrangedLayout`): the
+    /// deterministic engine computes canvas positions for the current
+    /// topology, aspect-fitted, and returns the working positions + fit
+    /// the anchored refinement consumes on the next live update (the P1
+    /// `AtlasResult.workingPositions` contract).
+    private nonisolated static func atlasFullLayout(
+        ids: [String],
+        edges: [LayoutEdge],
+        aspect: Double
+    ) -> AtlasResult {
+        AtlasLayout().compute(ids: ids, edges: edges, canvasAspect: aspect)
     }
 
     /// The layout + distribution computation `runLayout` runs as a

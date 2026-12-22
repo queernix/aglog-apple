@@ -836,14 +836,14 @@ struct LayoutEngineRegistryTests {
     }
 
     @Test func standardRegistryCarriesAtlas() {
-        // P1 state: the new engine is registered as "atlas"; the existing
-        // FR grid engine joins in P2 (its adapter wraps ForceLayout).
+        // P2 state: atlas is the default engine; the FR grid engine
+        // registers as the selectable legacy ("frGrid").
         let registry = LayoutEngineRegistry.standard
         #expect(registry.engine(withID: "atlas") != nil)
         #expect(registry.engine(withID: "atlas")?.displayName.isEmpty == false)
         #expect(registry.engine(withID: AtlasLayout.id) != nil)
-        #expect(registry.engine(withID: "frGrid") == nil, "frGrid registers in P2")
-        #expect(registry.registeredIDs == ["atlas"])
+        #expect(registry.engine(withID: "frGrid") != nil, "frGrid registers in P2")
+        #expect(registry.registeredIDs == ["atlas", "frGrid"])
     }
 
     @Test func protocolSeamProducesCanvasPositions() {

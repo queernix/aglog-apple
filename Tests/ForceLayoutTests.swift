@@ -174,21 +174,36 @@ struct ForceLayoutTests {
         return (nodes, links)
     }
 
+    // P2 RE-PIN (default-engine switch): this NFR-1 smoke's subject is the
+    // app's DEFAULT layout engine — atlas since P2 (frGrid remains
+    // selectable; the FR engine's own unit/determinism gates above and the
+    // FR-baseline comparisons in ReadabilityGateTests/AtlasLayoutTests
+    // still cover it). Same synthetic workload, new expectations: the
+    // DEFAULT engine must CONVERGENCE-stop (the FR engine never
+    // converged — its picture was a function of the iteration budget, the
+    // P1 review's design smell) and stabilize inside the same 3s budget
+    // (atlas measures well under it; the documented synthetic1k timing
+    // flake discipline stays).
     @Test func synthetic1kNodeGraphStabilizesWithinThreeSeconds() throws {
         let (nodes, links) = Self.syntheticGraph()
         #expect(nodes.count == 1000)
         #expect(links.count > 1000)
-        let layout = ForceLayout(nodes: nodes, links: links, seed: 0)
+        let ids = nodes.map(\.id)
+        let edges = links.map { LayoutEdge(source: $0.source, target: $0.target) }
 
         let clock = ContinuousClock()
         let start = clock.now
-        let result = layout.compute()
+        let result = AtlasLayout().compute(ids: ids, edges: edges)
         let elapsed = clock.now - start
         let seconds = Double(elapsed.components.seconds)
             + Double(elapsed.components.attoseconds) / 1e18
 
-        print("[perf] 1k-node layout: \(result.iterationsRun) iterations, converged=\(result.converged), \(String(format: "%.3f", seconds))s")
+        print("[perf] 1k-node default engine (atlas): \(result.iterationsRun) iterations, converged=\(result.converged), \(String(format: "%.3f", seconds))s")
         #expect(result.positions.count == 1000)
+        #expect(
+            result.converged,
+            "the default engine must report convergence — the anchored-increment contract depends on a stable plateau"
+        )
         #expect(seconds < 3.0, "NFR-1: stabilization must be ≤ 3s, measured \(seconds)s")
     }
 }

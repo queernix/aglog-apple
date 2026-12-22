@@ -82,6 +82,8 @@ struct AglogApp: App {
             persistSemanticK: { config.semanticK = $0 },
             distributionMethod: config.distributionMethod,
             persistDistributionMethod: { config.distributionMethod = $0 },
+            layoutEngineID: config.layoutEngine,
+            persistLayoutEngine: { config.layoutEngine = $0 },
             revisionRef: { history.pinnedRef }
         )
         _graphModel = State(initialValue: graph)
