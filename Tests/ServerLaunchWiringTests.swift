@@ -206,11 +206,24 @@ struct ServerLaunchWiringTests {
         #expect(code.contains("runtimeEndpoint"))
         #expect(code.contains("terminationHandler"))
         #expect(code.contains("ProcessInfo.processInfo.environment"))
-        #expect(code.contains("--token"))
         #expect(code.contains("maxStartAttempts"))
         #expect(code.contains("readinessDeadline"))
         #expect(code.contains("SIGKILL"), "a child that ignores SIGTERM is escalated")
         #expect(code.contains("Application Support"), "the production factory owns the child's cwd")
+    }
+
+    /// The token must reach the private serve child through the AGLOG_TOKEN
+    /// environment variable — never argv (`ps` makes argv world-visible).
+    /// `code()` strips comment lines, so a doc comment mentioning `--token`
+    /// can neither satisfy the env gates nor trip the argv-removal gate.
+    @Test func launcherTransportsTheTokenViaTheEnvironmentAndNeverArgv() throws {
+        let code = try Self.code("App/Support/ServerLauncher.swift")
+        #expect(code.contains("environment[\"AGLOG_TOKEN\"] = token"),
+                "the configured token is set on the child environment")
+        #expect(code.contains("environment.removeValue(forKey: \"AGLOG_TOKEN\")"),
+                "an empty configured token must scrub a stray inherited AGLOG_TOKEN")
+        #expect(!code.contains("[\"--token\","),
+                "the argv token append pattern must be gone from ServerLauncher.swift")
     }
 
     @Test func appConfigDeclaresTheRuntimeEndpointWithoutPersistingIt() throws {

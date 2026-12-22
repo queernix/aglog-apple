@@ -199,7 +199,7 @@ struct ServerLauncherTests {
         #expect(factory.spawns.first?.environment == environment)
     }
 
-    @Test func nonEmptyTokenIsMirroredOnTheServeCommandLine() async throws {
+    @Test func nonEmptyTokenIsPassedViaTheChildEnvironmentNeverArgv() async throws {
         let (config, cleanup) = Self.makeConfig()
         defer { cleanup() }
         config.token = "sekret"
@@ -218,8 +218,58 @@ struct ServerLauncherTests {
         await launcher.start()
 
         let spawn = try #require(factory.spawns.first)
-        #expect(spawn.arguments == ["serve", "--port", "41002", "--token", "sekret"])
+        #expect(spawn.arguments == ["serve", "--port", "41002"],
+                "the token must never ride argv (world-visible in ps)")
+        #expect(spawn.environment["AGLOG_TOKEN"] == "sekret",
+                "the token travels to the private serve child via the AGLOG_TOKEN env var")
         #expect(probedTokens == ["sekret"])
+    }
+
+    @Test func emptyConfiguredTokenScrubsAStrayAGLOG_TOKENFromTheChildEnvironment() async throws {
+        let (config, cleanup) = Self.makeConfig()
+        defer { cleanup() }
+        let factory = FakeProcessFactory()
+        let stray = [
+            "AGLOG_URL": "http://127.0.0.1:6363",
+            "AGLOG_TOKEN": "stray-shell-token",
+        ]
+        let launcher = Self.makeLauncher(
+            config: config,
+            ports: [41006],
+            factory: factory,
+            healthProbe: { _, _ in true },
+            childEnvironment: { stray }
+        )
+
+        await launcher.start()
+
+        let spawn = try #require(factory.spawns.first)
+        #expect(spawn.environment["AGLOG_TOKEN"] == nil,
+                "an inherited stray AGLOG_TOKEN would make the tokenless serve demand a token the app never sends")
+        #expect(!spawn.arguments.contains("--token"))
+        #expect(spawn.environment["AGLOG_URL"] == "http://127.0.0.1:6363",
+                "the scrub must remove only AGLOG_TOKEN, not the rest of the inherited environment")
+    }
+
+    @Test func nonEmptyConfiguredTokenOverridesAStrayAGLOG_TOKENFromTheChildEnvironment() async throws {
+        let (config, cleanup) = Self.makeConfig()
+        defer { cleanup() }
+        config.token = "sekret"
+        let factory = FakeProcessFactory()
+        let launcher = Self.makeLauncher(
+            config: config,
+            ports: [41007],
+            factory: factory,
+            healthProbe: { _, _ in true },
+            childEnvironment: { ["AGLOG_TOKEN": "stray-shell-token"] }
+        )
+
+        await launcher.start()
+
+        let spawn = try #require(factory.spawns.first)
+        #expect(spawn.environment["AGLOG_TOKEN"] == "sekret",
+                "the configured token must win over any stray inherited AGLOG_TOKEN")
+        #expect(!spawn.arguments.contains("--token"))
     }
 
     @Test func configuredBinaryPathWinsOverTheLocator() async throws {

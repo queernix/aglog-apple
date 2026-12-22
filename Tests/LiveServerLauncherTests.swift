@@ -295,4 +295,168 @@ struct LiveServerLauncherTests {
         }
         #expect(childGone, "TERM-ignoring child pid \(pid) survived willTerminateNotification")
     }
+
+    // MARK: - AGLOG_TOKEN env transport (token never rides argv)
+
+    /// A recording spawn wrapper: captures the exact (arguments, environment)
+    /// the launcher hands to the real `aglog serve` binary, then spawns it for
+    /// real. Live proof that the token reaches the private serve child through
+    /// the AGLOG_TOKEN environment variable — never argv (`ps` is world-readable)
+    /// — and that the real binary honors it: an authenticated probe answers
+    /// 200 while a tokenless probe against the same child answers 401.
+    @Test func realBinaryHonorsTheAGLOGTokenChildEnvironmentNeverArgv() async throws {
+        guard let binary = ServerBinaryLocator.locate() else {
+            print("[live] SKIPPED: no aglog binary")
+            return
+        }
+
+        let serverToken = "live-env-secret"
+        let suiteName = "aglog-live-launcher-tokenenv-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let tempDirectory = FileManager.default.temporaryDirectory
+            .appending(path: "aglog-launcher-tokenenv-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+        var cleanupPID: Int32 = 0
+        defer {
+            if cleanupPID > 0 {
+                errno = 0
+                if kill(cleanupPID, 0) == 0 {
+                    kill(cleanupPID, SIGKILL)
+                }
+            }
+            try? FileManager.default.removeItem(at: tempDirectory)
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        }
+        let config = AppConfig(
+            defaults: defaults,
+            keychainService: "edu.upenn.parcc.aglog.tests.live-launcher.\(suiteName)",
+            persist: { _ in },
+            removeSecret: {}
+        )
+        config.token = serverToken
+
+        // A stray inherited AGLOG_TOKEN must lose to the configured token.
+        var recordedArguments: [String]?
+        var recordedEnvironment: [String: String]?
+        let launcher = ServerLauncher(
+            config: config,
+            binaryLocator: { binary },
+            processFactory: { binary, arguments, environment in
+                recordedArguments = arguments
+                recordedEnvironment = environment
+                return ProcessServerProcess(
+                    binary: binary,
+                    arguments: arguments,
+                    environment: environment,
+                    currentDirectory: tempDirectory
+                )
+            }
+        )
+
+        await launcher.start()
+        guard case .running(let pid, let port) = launcher.phase else {
+            Issue.record("expected .running with the env-transported token, got \(launcher.phase)")
+            await launcher.stop()
+            return
+        }
+        #expect(pid > 0)
+        cleanupPID = pid
+
+        // Mechanism: no token flag in argv, token present in the child env.
+        #expect(recordedArguments == ["serve", "--port", String(port)],
+                "argv must never carry the token (world-visible in ps): \(recordedArguments ?? [])")
+        #expect(recordedEnvironment?["AGLOG_TOKEN"] == serverToken,
+                "the configured token must reach the child via AGLOG_TOKEN (overriding any stray inherited value)")
+
+        let endpoint = URL(string: "http://127.0.0.1:\(port)")!
+        // Authenticated probe: the real binary accepted the env-transported token.
+        let meta = try await ApiClient(baseURL: endpoint, token: serverToken).meta()
+        #expect(meta.product == "aglog")
+        // Tokenless probe against the SAME child: the server really demands it.
+        do {
+            _ = try await ApiClient(baseURL: endpoint, token: nil).meta()
+            Issue.record("expected a 401 from the tokenless probe against the tokened child")
+        } catch {
+            let status = (error as? AglogAPIError)?.httpStatusCode ?? (error as? AglogHTTPError)?.httpStatusCode
+            #expect(status == 401, "expected 401, got \(String(describing: status))")
+        }
+
+        await launcher.stop()
+        #expect(launcher.phase == .idle)
+
+        var childGone = false
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline {
+            errno = 0
+            if kill(pid, 0) != 0 && errno == ESRCH {
+                childGone = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(childGone, "tokened child pid \(pid) still exists after stop")
+        cleanupPID = 0
+    }
+
+    /// The scrub case, live: the user's shell may carry a stray AGLOG_TOKEN,
+    /// which the child would otherwise inherit. With an EMPTY configured
+    /// token the launcher must remove it, so the private serve is tokenless
+    /// and the production tokenless readiness probe (and client) succeed.
+    /// Without the scrub, serve would demand the stray token and every
+    /// tokenless probe would 401.
+    @Test func strayInheritedAGLOG_TOKENIsScrubbedForTokenlessServe() async throws {
+        guard let binary = ServerBinaryLocator.locate() else {
+            print("[live] SKIPPED: no aglog binary")
+            return
+        }
+
+        let suiteName = "aglog-live-launcher-scrub-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        }
+        let config = AppConfig(
+            defaults: defaults,
+            keychainService: "edu.upenn.parcc.aglog.tests.live-launcher.\(suiteName)",
+            persist: { _ in },
+            removeSecret: {}
+        )
+        // Empty configured token (the default), stray inherited AGLOG_TOKEN.
+        let stray = ProcessInfo.processInfo.environment.merging(
+            ["AGLOG_TOKEN": "stray-shell-token"]
+        ) { _, new in new }
+        let launcher = ServerLauncher(
+            config: config,
+            binaryLocator: { binary },
+            childEnvironment: { stray }
+        )
+
+        await launcher.start()
+        guard case .running(let pid, let port) = launcher.phase else {
+            Issue.record("expected tokenless .running despite the stray inherited AGLOG_TOKEN, got \(launcher.phase)")
+            await launcher.stop()
+            return
+        }
+        #expect(pid > 0)
+
+        // The production readiness probe is tokenless; prove it client-side too.
+        let endpoint = URL(string: "http://127.0.0.1:\(port)")!
+        let meta = try await ApiClient(baseURL: endpoint, token: nil).meta()
+        #expect(meta.product == "aglog", "the child must serve tokenless (stray AGLOG_TOKEN scrubbed)")
+
+        await launcher.stop()
+        #expect(launcher.phase == .idle)
+
+        var childGone = false
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline {
+            errno = 0
+            if kill(pid, 0) != 0 && errno == ESRCH {
+                childGone = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(childGone, "scrubbed child pid \(pid) still exists after stop")
+    }
 }

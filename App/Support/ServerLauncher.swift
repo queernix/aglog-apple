@@ -33,9 +33,15 @@ import Darwin
 ///   never rewrites — the user's configured Base URL. The configured URL may
 ///   point at any other server; while the child runs it is shadowed by
 ///   `AppConfig.runtimeEndpoint`, and Stop/child-death restores it.
-/// - Token mirrored at launch: `--token` is passed only when the configured
-///   token is non-empty (the spec §2 loopback default is tokenless). Changing
-///   the token while the private server runs requires Stop/Start (v1).
+/// - Token mirrored at launch via the child environment: the configured
+///   token is passed to the private serve child as `AGLOG_TOKEN` — never
+///   argv, which is world-visible in `ps` (user-directed 2026-12-22). When
+///   the configured token is empty (the spec §2 loopback default is
+///   tokenless) any inherited `AGLOG_TOKEN` is explicitly REMOVED from the
+///   child environment: the child inherits the user's shell environment, and
+///   a stray `AGLOG_TOKEN` there would otherwise make the tokenless private
+///   serve demand a token the app never sends (401s). Changing the token
+///   while the private server runs requires Stop/Start (v1).
 /// - The child inherits the user's normal environment, so it reads the same
 ///   aglog config/graph as their CLI — deliberate.
 /// - Quit cleanup (Apple-documented requirement): the launching app must
@@ -183,12 +189,19 @@ final class ServerLauncher {
                 return
             }
 
-            var arguments = ["serve", "--port", String(port)]
-            if !token.isEmpty {
-                arguments += ["--token", token]
+            let arguments = ["serve", "--port", String(port)]
+            // The token rides the child's environment, never argv (world-visible
+            // in `ps`). An empty configured token must scrub any inherited
+            // AGLOG_TOKEN: a stray one would make the tokenless private serve
+            // demand a token the app never sends.
+            var environment = childEnvironment()
+            if token.isEmpty {
+                environment.removeValue(forKey: "AGLOG_TOKEN")
+            } else {
+                environment["AGLOG_TOKEN"] = token
             }
 
-            let child = processFactory(binary, arguments, childEnvironment())
+            let child = processFactory(binary, arguments, environment)
             childDidExit = false
             self.child = child
             child.terminationHandler = { [weak self, weak child] in
