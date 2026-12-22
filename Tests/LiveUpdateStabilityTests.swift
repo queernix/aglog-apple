@@ -645,6 +645,95 @@ struct LiveUpdateStabilityTests {
         }
     }
 
+    /// The WHOLESALE half of the fill×fit divergence loop — the 42-node
+    /// chain shape the independent review's probe reproduced the defect
+    /// with (a 21-node spine with a pendant concept on every spine node —
+    /// genuine 2-D extent; a BARE path embeds as a degenerate zero-height
+    /// line, a different failure). Each "pin" is a distant revision whose
+    /// chain shares NO ids with the previous one: a wholesale topology
+    /// change (<50% shared ids — the anchored-refinement guard falls
+    /// through) takes the FULL engine path, so the fill runs on EVERY
+    /// cycle, and the user's ⌘0 between cycles re-fits to the filled
+    /// bounds.
+    ///
+    /// RED at the P2 HEAD (the reproduced defect): atlas's no-distortion
+    /// fit does not force the content bbox to carry the canvas aspect
+    /// (unlike frGrid's anisotropic aspect map), so the cover-fill's
+    /// ratioX ≠ ratioY overshoots one axis and the bounds compound
+    /// (atlas ~1.7×/cycle, frGrid ~1.3×/cycle — the aspect-map clamp
+    /// variant on extreme-shape content) until the required fit scale
+    /// crosses below `minimumScale` and ⌘0 is permanently dead. P2's
+    /// "defused at its trigger" claim only covered the INCREMENTAL
+    /// (removal/addition) trigger; this gate pins the wholesale trigger
+    /// closed by the fit-achievable fill guard, engine-agnostically:
+    /// every cycle's fill must leave ⌘0 able to show the whole graph.
+    @Test func wholesalePinBrowseCyclesNeverKillFitToView() async throws {
+        let canvas = CGSize(width: 1600, height: 1000) // the real app's non-square window
+        for engineID in ["atlas", "frGrid"] {
+            let start = tallChain(prefix: "start")
+            let service = StubGraphService(graphResult: .success(makePayload(nodes: start.nodes, links: start.links)))
+            let model = GraphModel(service: { service }, layoutEngineID: engineID)
+            model.canvasSize = canvas
+            await model.load()
+            model.fitToView()
+
+            for cycle in 1...16 {
+                // Pin-browse: revision `cycle` shows a disjoint chain — a
+                // wholesale change, full engine run + fill.
+                let pin = tallChain(prefix: "pin\(cycle)")
+                service.graphResult = .success(makePayload(nodes: pin.nodes, links: pin.links))
+                await model.refreshInPlace(source: "history")
+                model.fitToView() // the user presses ⌘0 when the fill crops content
+
+                let bounds = model.contentBounds
+                let required = min(
+                    (canvas.width - 2 * GraphViewport.fitPadding) / bounds.width,
+                    (canvas.height - 2 * GraphViewport.fitPadding) / bounds.height
+                )
+                print("[wholesale] engine=\(engineID) cycle=\(cycle) bounds=\(Int(bounds.width))x\(Int(bounds.height)) required=\(String(format: "%.4f", required))")
+                #expect(
+                    required >= GraphViewport.minimumScale,
+                    "engine \(engineID) cycle \(cycle): fit now requires scale \(String(format: "%.4f", required)) < floor \(GraphViewport.minimumScale) — ⌘0 can never show the whole graph (bounds \(Int(bounds.width))x\(Int(bounds.height)))"
+                )
+                // The stronger, user-visible form: everything on screen after fit.
+                let visible = CGRect(
+                    x: model.viewport.toGraph(.zero).x,
+                    y: model.viewport.toGraph(.zero).y,
+                    width: canvas.width / model.viewport.scale,
+                    height: canvas.height / model.viewport.scale
+                )
+                #expect(
+                    visible.contains(bounds.insetBy(dx: -1, dy: -1)),
+                    "engine \(engineID) cycle \(cycle): after ⌘0 the content bounds \(bounds) exceed the visible rect \(visible)"
+                )
+            }
+        }
+    }
+
+    /// The review probe's 42-node chain shape: a 21-node activity spine
+    /// with a pendant concept on every spine node. The pendants give the
+    /// embedding genuine 2-D extent (a bare path embeds as a degenerate
+    /// zero-height line under both engines — a different failure), and the
+    /// resulting bbox aspect (~2.6 atlas / ~1.35 frGrid against the 1.6
+    /// canvas) is what makes the uniform cover-fill overshoot an axis.
+    private func tallChain(
+        prefix: String
+    ) -> (nodes: [(id: String, type: String, label: String)], links: [(source: String, target: String, rel: String)]) {
+        var nodes: [(id: String, type: String, label: String)] = []
+        var links: [(source: String, target: String, rel: String)] = []
+        for i in 0..<21 {
+            let spine = "Activity/\(prefix)_c\(i)"
+            nodes.append((spine, "Activity", "\(prefix)_c\(i)"))
+            let pendant = "Concept/\(prefix)_p\(i)"
+            nodes.append((pendant, "Concept", "\(prefix)_p\(i)"))
+            links.append((spine, pendant, "mentions"))
+            if i > 0 {
+                links.append(("Activity/\(prefix)_c\(i - 1)", spine, "mentions"))
+            }
+        }
+        return (nodes, links)
+    }
+
     /// The fit floor must never be SILENT (the terminal state the divergence
     /// loop used to reach): when the content cannot fit even at
     /// `minimumScale`, ⌘0 still delivers the best-effort viewport — floor
@@ -688,7 +777,7 @@ struct LiveUpdateStabilityTests {
             "fixture must overfill past the floor (required \(String(format: "%.4f", required)))"
         )
 
-        try await TraceTestSupport.withIsolatedTrace {
+        await TraceTestSupport.withIsolatedTrace { // rethrows — the closure throws nothing; the stale `try` is gone
             _ = model.fitToView() // the user presses ⌘0
 
             // Best-effort geometry: floor scale, content center at the canvas

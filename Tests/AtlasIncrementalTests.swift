@@ -221,7 +221,6 @@ struct AtlasIncrementalTests {
         await model.load()
 
         let boundsBefore = model.contentBounds
-        let adjacencyBefore = fixture.links
         var nodes = fixture.nodes
         var links = fixture.links
         let addCount = 60
@@ -270,7 +269,6 @@ struct AtlasIncrementalTests {
             #expect(nearest < .greatestFiniteMagnitude, "\(id) has no positioned neighbor")
             worstNeighborDistance = max(worstNeighborDistance, nearest)
         }
-        _ = adjacencyBefore
         print("[anchored] worst new-node → nearest-neighbor distance: \(worstNeighborDistance)")
         #expect(
             worstNeighborDistance <= 250,
@@ -538,6 +536,175 @@ struct AtlasRefinementEngineTests {
         let again = AtlasLayout().refine(
             ids: ids, edges: edges, anchors: full.workingPositions, normalization: full.normalization)
         #expect(again.positions == refined.positions)
+    }
+}
+
+// MARK: - Review fix-forward pins (wholesale fill×fit hole + routing)
+
+/// The review's two missing pins, both mutation-verified:
+/// (i) the ungrouped ATLAS path's canvas-aspect awareness was only
+///     incidentally covered (reverting any aspect handling in the atlas
+///     path passed every existing gate 10/10) — pinned here by the
+///     aspect-adjusted output rect, tied to the fill-safety guard;
+/// (ii) the ROUTING of live additions to the anchored refinement had no
+///     gate with teeth (the legacy compass/escape placement does not drift
+///     on the atlas engine, so the 60-add geometry gate passed under a
+///     routing revert) — pinned here by the refinement's own observable
+///     footprint (short-pass iteration count + non-frozen survivors).
+@MainActor
+@Suite("Atlas review pins (fix-forward)")
+struct AtlasReviewPinTests {
+    /// The aspect-pin fixture: a 42-node star (one concept hub + 41
+    /// activity satellites). Its atlas embedding is radially balanced
+    /// (bbox aspect ≈ 1.24 < the 1.6 canvas), so the no-distortion fit
+    /// binds the SHORT axis — the one shape whose published bounds
+    /// observably change when the canvas-aspect-aware fit is lost.
+    private static func starFixture(
+        prefix: String
+    ) -> (nodes: [(id: String, type: String, label: String)], links: [(source: String, target: String, rel: String)]) {
+        var nodes: [(id: String, type: String, label: String)] = [("Concept/\(prefix)_hub", "Concept", "\(prefix)_hub")]
+        var links: [(source: String, target: String, rel: String)] = []
+        for i in 0..<41 {
+            let satellite = "Activity/\(prefix)_s\(i)"
+            nodes.append((satellite, "Activity", "\(prefix)_s\(i)"))
+            links.append((satellite, "Concept/\(prefix)_hub", "mentions"))
+        }
+        return (nodes, links)
+    }
+
+    /// PIN (i), part A — canvas-aspect-aware geometry: a full atlas run on
+    /// a 1600×1000 canvas must fit its output into the ASPECT-ADJUSTED rect
+    /// inside the shared [40, 960]² canvas (usable 920, short axis
+    /// 920/1.6 = 575) — the no-distortion fit's canvas-aspect-aware form.
+    /// The star fixture binds the short axis (its output is ~711×575), so
+    /// reverting the atlas path's aspect handling (a square 920×920 fit)
+    /// publishes a ~742pt-tall bbox and FAILS. (On HEAD this passed only
+    /// incidentally — reverting the aspect handling passed every
+    /// pre-fix-forward gate 10/10, the review's false-claim finding.)
+    ///
+    /// PIN (i), part B — the fill-safety invariant on a NORMAL-shape
+    /// fixture (the parent's guidance): after a full atlas run, every
+    /// ungrouped fill (⇧⌘F refit) + ⌘0 cycle must keep the published
+    /// bounds FIT-ACHIEVABLE — ⌘0 can always show the whole graph. On a
+    /// radially balanced hub graph the atlas bbox carries the CONTENT's
+    /// aspect (~1), so the uniform cover-fill overshoots the short axis
+    /// 1.6× per cycle and compounds (scale ×0.625/cycle, crossing the
+    /// floor at ~cycle 7) until the fit-achievable guard caps the fill.
+    @Test func atlasOutputCarriesTheCanvasAspectAndFillsKeepFitAchievable() async throws {
+        let canvas = CGSize(width: 1600, height: 1000)
+
+        // A: aspect-aware geometry on the short-axis-binding star fixture.
+        let star = Self.starFixture(prefix: "star")
+        let chainService = StubAtlasService(graphResult: .success(makePayload(nodes: star.nodes, links: star.links)))
+        let chainModel = GraphModel(service: { chainService })
+        chainModel.canvasSize = canvas
+        await chainModel.load()
+        let chainBounds = chainModel.contentBounds
+        print("[aspect] star fixture atlas bounds: \(Int(chainBounds.width))x\(Int(chainBounds.height))")
+        #expect(
+            chainBounds.width <= 921 && chainBounds.height <= 576,
+            "the ungrouped atlas output must fit the canvas-aspect rect (920x575 on a 1600x1000 canvas) — bounds \(Int(chainBounds.width))x\(Int(chainBounds.height)) mean the aspect-aware fit was lost"
+        )
+
+        // B: fill-safety on the normal-shape hub fixture.
+        let fixture = hubFixture(satelliteCount: 12)
+        let service = StubAtlasService(graphResult: .success(makePayload(nodes: fixture.nodes, links: fixture.links)))
+        let model = GraphModel(service: { service })
+        model.canvasSize = canvas
+        await model.load()
+        model.fitToView()
+        for cycle in 1...10 {
+            model.refitDistribution() // ⇧⌘F: the ungrouped fill at the current zoom
+            model.fitToView() // the user presses ⌘0 when the fill crops content
+            let bounds = model.contentBounds
+            let required = min(
+                (canvas.width - 2 * GraphViewport.fitPadding) / bounds.width,
+                (canvas.height - 2 * GraphViewport.fitPadding) / bounds.height
+            )
+            print("[fill-safety] cycle=\(cycle) bounds=\(Int(bounds.width))x\(Int(bounds.height)) required=\(String(format: "%.4f", required))")
+            #expect(
+                required >= GraphViewport.minimumScale,
+                "cycle \(cycle): fit now requires scale \(String(format: "%.4f", required)) < floor \(GraphViewport.minimumScale) — the fill broke ⌘0 (bounds \(Int(bounds.width))x\(Int(bounds.height)))"
+            )
+            let visible = CGRect(
+                x: model.viewport.toGraph(.zero).x,
+                y: model.viewport.toGraph(.zero).y,
+                width: canvas.width / model.viewport.scale,
+                height: canvas.height / model.viewport.scale
+            )
+            #expect(
+                visible.contains(bounds.insetBy(dx: -1, dy: -1)),
+                "cycle \(cycle): after ⌘0 the content bounds \(bounds) exceed the visible rect \(visible)"
+            )
+        }
+    }
+
+    /// PIN (ii) — the ROUTING of a live single add: on the ungrouped atlas
+    /// path an addition must run the ANCHORED REFINEMENT, not the legacy
+    /// compass/escape placement. The routing is pinned by the
+    /// refinement's observable footprint on the single-add path:
+    /// - `layoutIterationsRun` is the refinement's SHORT pass (bounded,
+    ///   and different from the full run's count) — the legacy placement
+    ///   never touches it, and a full relayout reports the full budget;
+    /// - the survivors are HELD but not FROZEN — the refinement's anchor
+    ///   springs let them settle within slack (max shift > 0), while the
+    ///   legacy placement copies every existing CGPoint byte-for-byte.
+    /// Mutation-verified: routing additions to the legacy placement
+    /// (dropping the anchored branch) makes both assertions FAIL.
+    @Test func singleAddRunsTheAnchoredRefinementNotTheLegacyPlacement() async throws {
+        let fixture = hubFixture(satelliteCount: 12)
+        let service = StubAtlasService(graphResult: .success(makePayload(nodes: fixture.nodes, links: fixture.links)))
+        let model = GraphModel(service: { service })
+        model.canvasSize = CGSize(width: 1600, height: 1000)
+        await model.load()
+
+        let positionsBefore = model.layoutPositions
+        let iterationsAfterFullRun = model.layoutIterationsRun
+        print("[routing] full-run iterations on load: \(iterationsAfterFullRun)")
+
+        var withProbe = fixture
+        withProbe.nodes.append(("Activity/probe", "Activity", "probe"))
+        withProbe.links.append(("Activity/probe", "Concept/h2", "mentions"))
+        service.graphResult = .success(makePayload(nodes: withProbe.nodes, links: withProbe.links))
+        await model.refreshInPlace(source: "live-refresh")
+
+        // The new node is placed among its neighbors (both paths must do
+        // this — it is the shared floor).
+        let probe = try #require(model.layoutPositions["Activity/probe"], "the new node was never placed")
+        let hub = try #require(model.layoutPositions["Concept/h2"])
+        #expect(
+            hypot(probe.x - hub.x, probe.y - hub.y) <= 250,
+            "the new node must settle near its neighbor (\(hypot(probe.x - hub.x, probe.y - hub.y))pt)"
+        )
+        // ROUTING teeth 1: the short refinement pass ran. The legacy
+        // placement leaves the FULL run's iteration count in place; the
+        // anchored refinement replaces it with its own short budget.
+        print("[routing] single add: iterations=\(model.layoutIterationsRun) (full run was \(iterationsAfterFullRun))")
+        #expect(
+            model.layoutIterationsRun >= 1 && model.layoutIterationsRun <= 45,
+            "a single add ran \(model.layoutIterationsRun) iterations — the anchored refinement is a short pass (10–30); the count is the full run's \(iterationsAfterFullRun) only if the add was routed to the legacy placement or a full relayout"
+        )
+        #expect(
+            model.layoutIterationsRun != iterationsAfterFullRun,
+            "the iteration count did not change — nothing ran (the legacy placement never touches it)"
+        )
+        // ROUTING teeth 2: survivors HELD but not FROZEN. The legacy
+        // placement copies every existing CGPoint exactly (max shift 0);
+        // the refinement's anchor springs let the neighborhood settle.
+        var maxShift: CGFloat = 0
+        for (id, before) in positionsBefore {
+            let after = try #require(model.layoutPositions[id], "survivor vanished: \(id)")
+            maxShift = max(maxShift, hypot(after.x - before.x, after.y - before.y))
+        }
+        print("[routing] single add: maxSurvivorShift=\(maxShift)")
+        #expect(
+            maxShift > 0,
+            "every survivor is byte-identical — nothing refined; the legacy compass/escape placement freezes the picture instead of running the anchored refinement"
+        )
+        #expect(
+            maxShift <= 150,
+            "survivor moved \(maxShift)pt — the refinement must hold the picture (a full relayout re-initializes from PivotMDS)"
+        )
     }
 }
 

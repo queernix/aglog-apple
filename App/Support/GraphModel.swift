@@ -801,6 +801,14 @@ final class GraphModel {
     /// method (`na` when ungrouped — no distribution in play) and — under
     /// Auto — `pick=` the per-payload winner the heuristic chose, so the
     /// selection is auditable end to end.
+    /// The fill×fit safety headroom: a fill may take the required fit scale
+    /// DOWN TO the floor, never onto it — 1% keeps ⌘0 genuinely able to
+    /// show the whole graph under CGFloat rounding at the guard's
+    /// boundary (a fill of factor s makes the required fit scale
+    /// `required/s`, so the boundary fill is exactly
+    /// `required/minimumScale`).
+    private static let fillFitSafetyMargin: CGFloat = 1.01
+
     private func fillVisibleViewport(mode: GroupByMode, source: String) {
         guard let size = canvasSize, size.width > 0, size.height > 0 else { return }
         let bounds = contentBounds
@@ -810,7 +818,44 @@ final class GraphModel {
         let visibleHeight = size.height / viewport.scale
         let ratioX = bounds.width > 0 ? visibleWidth / bounds.width : 0
         let ratioY = bounds.height > 0 ? visibleHeight / bounds.height : 0
-        let fillScale = max(ratioX, ratioY, 0)
+        let coverScale = max(ratioX, ratioY, 0)
+        // FILL×FIT SAFETY (the P2 fix-forward — the WHOLESALE-path hole the
+        // independent review reproduced): the user-facing invariant is that
+        // a fill must never publish positions ⌘0 cannot show. A uniform
+        // fill of factor s scales the content bounds by s, so the required
+        // fit scale AFTER the fill is `requiredBeforeFill / s`; the largest
+        // fill that keeps fitting achievable is therefore
+        // `requiredBeforeFill / minimumScale`. The invariant is
+        // ENGINE-AGNOSTIC — it closes both the atlas no-distortion
+        // overshoot (bounds compound ~1.7×/cycle on mismatched-aspect
+        // content; the wholesale pin-browse probe crossed the floor at
+        // cycle 6) and frGrid's slower aspect-map-clamp variant (~1.3×/
+        // cycle, crossing at cycle 12) — 6deba8d's "defused at its
+        // trigger" claim only ever covered the INCREMENTAL trigger. The
+        // engine's own normalization is never distorted (the no-distortion
+        // fit is a deliberate FA2 property): the FILL backs off, not the
+        // engine output.
+        let requiredBeforeFill = GraphViewport.requiredFitScale(contentBounds: bounds, in: size)
+        let largestSafeFill = requiredBeforeFill / (GraphViewport.minimumScale * Self.fillFitSafetyMargin)
+        if largestSafeFill < 1 {
+            // The content ALREADY overflows past the floor (a user drag can
+            // build that state; the engines' own [40, 960]² normalization
+            // never does) — any fill only enlarges it. Skip the fill
+            // entirely and leave the engine's own normalization where it
+            // is (the working state stays valid too: nothing transformed
+            // the canvas positions). ⌘0's best-effort floor viewport is
+            // one press away.
+            AglogTrace.event("grouping_epoch", fields: fillTraceFields(
+                mode: mode, source: source, size: size,
+                fillScale: 0, applied: false, guardEvent: "skip-content-unfittable",
+                bounds: bounds
+            ))
+            return
+        }
+        // Cover-fill when it is safe (normal shapes keep the current
+        // picture); back off to the largest fit-achievable fill otherwise.
+        let fillScale = min(coverScale, largestSafeFill)
+        let backedOff = coverScale > largestSafeFill
         let visibleCenter = CGPoint(x: origin.x + visibleWidth / 2, y: origin.y + visibleHeight / 2)
         let boundsCenter = CGPoint(x: bounds.midX, y: bounds.midY)
         func transform(_ point: CGPoint) -> CGPoint {
@@ -831,22 +876,47 @@ final class GraphModel {
             layoutWorkingPositions = [:]
             layoutNormalization = nil
         }
+        AglogTrace.event("grouping_epoch", fields: fillTraceFields(
+            mode: mode, source: source, size: size,
+            fillScale: fillScale, applied: true,
+            guardEvent: backedOff ? "backoff-fit-floor" : nil,
+            bounds: bounds
+        ))
+    }
+
+    /// The `grouping_epoch` trace fields (one source of truth for the
+    /// filled and the guard-skipped variants — the guard event is part of
+    /// the honest record: a skipped or backed-off fill is auditable from
+    /// the evidence log).
+    private func fillTraceFields(
+        mode: GroupByMode,
+        source: String,
+        size: CGSize,
+        fillScale: CGFloat,
+        applied: Bool,
+        guardEvent: String?,
+        bounds: CGRect
+    ) -> [String] {
         var fields: [String] = [
             "mode=\(mode.rawValue)",
             "k=\(mode == .semantic ? (semanticKParameter.map(String.init) ?? "default") : "na")",
             "dist=\(mode == .none ? "na" : distributionMethod.traceToken)",
         ]
-        if distributionMethod == .auto, let applied = appliedDistributionMethod {
-            fields.append("pick=\(applied.traceToken)")
+        if distributionMethod == .auto, let appliedMethod = appliedDistributionMethod {
+            fields.append("pick=\(appliedMethod.traceToken)")
+        }
+        if let guardEvent {
+            fields.append("fill_guard=\(guardEvent)")
         }
         fields.append(contentsOf: [
             "src=\(source)",
             "aspect=\(AglogTrace.num(size.width / size.height))",
             "fill_scale=\(AglogTrace.num(fillScale))",
+            "fill_applied=\(applied ? 1 : 0)",
             "bounds=\(AglogTrace.rect(bounds))",
             "viewport=\(AglogTrace.vp(viewport))",
         ])
-        AglogTrace.event("grouping_epoch", fields: fields)
+        return fields
     }
 
     /// Rebuild the aggregated layout after a filter change (group membership
@@ -1228,10 +1298,12 @@ final class GraphModel {
     ) async -> LayoutUpdate {
         guard let payload else { return .unchanged }
         let aggregated = isGrouped ? currentAggregation() : nil
-        var ids: [String]
-        var edges: [ForceLayout.LayoutLink]
-        var arrangementClasses: [String: Int]? = nil
-        var aggregatedLinks: [(source: String, target: String)] = []
+        // `let` with definite initialization: both branches assign exactly
+        // once and nothing mutates them afterwards (the review's var→let).
+        let ids: [String]
+        let edges: [ForceLayout.LayoutLink]
+        let arrangementClasses: [String: Int]?
+        let aggregatedLinks: [(source: String, target: String)]
         if let agg = aggregated {
             ids = agg.individualIDs + agg.groups.map(\.id)
             edges = agg.links.map { ForceLayout.LayoutLink(source: $0.source, target: $0.target) }
@@ -1245,6 +1317,8 @@ final class GraphModel {
         } else {
             ids = payload.nodes.map(\.id)
             edges = payload.links.map { ForceLayout.LayoutLink(source: $0.source, target: $0.target) }
+            arrangementClasses = nil
+            aggregatedLinks = []
         }
         // UNGROUPED engine edges (Atlas): the link kinds ride the raw rel —
         // the ForceFeature attraction filter and the engine's per-kind
