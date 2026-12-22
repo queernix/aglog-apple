@@ -136,20 +136,23 @@ private struct SettingsConfigForm: View {
             }
             Section {
                 HStack {
-                    TextField("aglog binary path (empty = auto-probe)", text: $config.binaryPathOverride)
+                    TextField("Binary path", text: $config.binaryPathOverride)
                         .accessibilityIdentifier("settings.binaryPathField")
+                        .truncationMode(.middle)
                     #if os(macOS)
                     Button("Choose…") {
                         let panel = NSOpenPanel()
                         panel.title = "Choose aglog Binary"
                         panel.prompt = "Choose"
-                        panel.message = "Select the aglog executable"
+                        panel.message = "Only executable files are selectable."
                         panel.canChooseFiles = true
                         panel.canChooseDirectories = false
                         panel.allowsMultipleSelection = false
                         panel.directoryURL = BinaryPickerStartDirectory.resolve(
                             currentPath: config.binaryPathOverride
                         )
+                        let executableFilter = BinaryPickerExecutableFilter()
+                        panel.delegate = executableFilter
                         if panel.runModal() == .OK, let url = panel.url {
                             config.binaryPathOverride = url.path
                         }
@@ -157,9 +160,14 @@ private struct SettingsConfigForm: View {
                     .accessibilityIdentifier("settings.binaryChooseButton")
                     #endif
                 }
+                Text("Empty = auto-probe.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 if let resolved = resolvedBinary {
                     LabeledContent("Auto-probe resolves", value: resolved.path)
                         .font(.system(.footnote, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 } else {
                     Text("Auto-probe found no `aglog` binary.")
                         .font(.footnote).foregroundStyle(.secondary)

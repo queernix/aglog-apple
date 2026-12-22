@@ -129,7 +129,7 @@ struct ServerLaunchWiringTests {
     @Test func settingsLaunchSectionShowsPhaseAndStartStopControls() throws {
         let code = try Self.code("App/Views/SettingsView.swift")
         let launch = try Self.region(
-            from: "TextField(\"aglog binary path",
+            from: "TextField(\"Binary path",
             to: "Section(\"Default time window\")",
             in: code
         )
@@ -138,6 +138,8 @@ struct ServerLaunchWiringTests {
         #expect(launch.contains("phase"))
         #expect(launch.contains("canStopServer"))
         #expect(launch.contains(".disabled(!canStopServer)"))
+        #expect(launch.contains("truncationMode(.middle)"),
+                "long paths degrade head…tail instead of truncating the filename away")
         #expect(code.contains("CopyableMessageText"), "the failed message renders verbatim and copyable")
         let stopGate = try Self.region(
             from: "private var canStopServer",
@@ -151,7 +153,7 @@ struct ServerLaunchWiringTests {
     @Test func settingsLaunchWiresNativeBinaryPicker() throws {
         let code = try Self.code("App/Views/SettingsView.swift")
         let launch = try Self.region(
-            from: "TextField(\"aglog binary path",
+            from: "TextField(\"Binary path",
             to: "Section(\"Default time window\")",
             in: code
         )
@@ -164,6 +166,10 @@ struct ServerLaunchWiringTests {
                 "the chosen file's path replaces the override")
         #expect(launch.contains("BinaryPickerStartDirectory.resolve"),
                 "the panel opens at the helper's resolved start directory")
+        #expect(launch.contains("panel.delegate"),
+                "the panel delegates its enable decisions")
+        #expect(launch.contains("BinaryPickerExecutableFilter"),
+                "…to the executables-only filter type (directories navigable, files executable-only)")
         #expect(launch.contains("\"settings.binaryPathField\""))
         #expect(launch.contains("\"settings.binaryChooseButton\""))
         #expect(code.contains("#if os(macOS)"), "the AppKit picker is macOS-only")

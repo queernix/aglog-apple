@@ -42,7 +42,7 @@ lifecycle-hardened), with a native binary picker; the serve token rides the
   filter/search/reference/history/export logic), `NodeTypeColor` (12 asset-catalog
   colors with system-palette fallbacks), `PasteboardWriter` (the one AppKit interop
   point).
-- `Tests/` — Swift Testing: 498 tests / 59 suites as of 2026-12-22. All 23 vendored
+- `Tests/` — Swift Testing: 503 tests / 60 suites as of 2026-12-22. All 23 vendored
   fixtures decode with typed assertions; ForceLayout determinism + the synthetic 1k
   NFR-1 perf bound; graph filter/search/state-matrix suites; inspector
   drill-down/FR-21 placement; offline `ApiClient` tests via `URLProtocol` stub;
@@ -73,8 +73,8 @@ xcodebuild -scheme Aglog test
 
 > Verified: `build` succeeds headless (exit 0; reverified 2026-12-22). `test`
 > execution requires a GUI login session — the `testmanagerd` LaunchAgent
-> doesn't register over headless SSH; the same suites run headless via
-> `swift test` (498 tests / 59 suites, run before every landing).
+> doesn't register over headless SSH; the same suites run headless via `swift test`
+> (503 tests / 60 suites, run before every landing).
 
 Or open `Aglog.xcodeproj` and ⌘R the **Aglog** scheme: enter the server URL
 (default `http://127.0.0.1:8787`) and optional token, or start the private serve
