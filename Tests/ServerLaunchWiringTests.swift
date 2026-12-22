@@ -172,10 +172,10 @@ struct ServerLaunchWiringTests {
                 "…to the executables-only filter type (directories navigable, files executable-only)")
         #expect(launch.contains("\"settings.binaryPathField\""))
         #expect(launch.contains("\"settings.binaryChooseButton\""))
-        #expect(launch.contains("prompt: Text(\"Empty = auto-probe\")"),
+        #expect(launch.contains("prompt: Text(\"auto-probe\")"),
                 "the auto-probe hint rides the field prompt (macOS Form renders it as in-field placeholder), not a detached row")
-        #expect(!launch.contains("\"Empty = auto-probe.\""),
-                "no standalone footnote row — the hint lives in the field prompt")
+        #expect(!launch.contains("Empty = auto-probe"),
+                "the 'Empty = ' prefix is gone — the placeholder state itself says when auto-probe applies")
         #expect(code.contains("#if os(macOS)"), "the AppKit picker is macOS-only")
         let macGuard = try Self.region(from: "#if os(macOS)", to: "#endif", in: String(launch))
         #expect(macGuard.contains("Choose"), "the Choose button is inside the macOS guard")

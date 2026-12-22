@@ -141,7 +141,7 @@ private struct SettingsConfigForm: View {
                     // so the auto-probe hint rides the prompt and is visible
                     // exactly when the field is empty (the only state where it
                     // matters) instead of as a detached row under the field.
-                    TextField("Binary path", text: $config.binaryPathOverride, prompt: Text("Empty = auto-probe"))
+                    TextField("Binary path", text: $config.binaryPathOverride, prompt: Text("auto-probe"))
                     .accessibilityIdentifier("settings.binaryPathField")
                     .truncationMode(.middle)
                     #if os(macOS)
